@@ -1,7 +1,7 @@
 """Climate implementation."""
 
-import logging
 from collections.abc import Mapping
+import logging
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -71,7 +71,12 @@ class DanthermClimate(ClimateEntity, DanthermEntity, RestoreEntity):
         | ClimateEntityFeature.TURN_ON
     )
     _attr_target_temperature_step = PRECISION_WHOLE
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    if hasattr(ClimateEntity, "native_temperature_unit"):
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    else:
+        # Compatibility with Home Assistant versions before the climate
+        # temperature unit API was renamed.
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
 
     def __init__(
         self,

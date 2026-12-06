@@ -9,8 +9,8 @@ from custom_components.dantherm.device_map import CLIMATES
 from custom_components.dantherm.entity import DanthermEntity
 import pytest
 
-from homeassistant.components.climate import HVACAction, HVACMode
-from homeassistant.const import PRECISION_TENTHS
+from homeassistant.components.climate import ClimateEntity, HVACAction, HVACMode
+from homeassistant.const import PRECISION_TENTHS, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 
 
@@ -21,6 +21,17 @@ def create_climate() -> tuple[DanthermClimate, MagicMock]:
     device.coordinator = MagicMock()
     device.coordinator.async_set_entity_state = AsyncMock()
     return DanthermClimate(device, CLIMATES[0]), device.coordinator
+
+
+def test_climate_temperature_unit_uses_supported_api() -> None:
+    """Test the temperature unit attribute supported by Home Assistant is used."""
+    climate, _ = create_climate()
+    if hasattr(ClimateEntity, "native_temperature_unit"):
+        assert climate.native_temperature_unit == UnitOfTemperature.CELSIUS
+        assert "_attr_temperature_unit" not in DanthermClimate.__dict__
+    else:
+        assert climate.temperature_unit == UnitOfTemperature.CELSIUS
+        assert "_attr_native_temperature_unit" not in DanthermClimate.__dict__
 
 
 async def test_climate_setup_success() -> None:
