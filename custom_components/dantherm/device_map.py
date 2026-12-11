@@ -1278,6 +1278,7 @@ SWITCHES: tuple[DanthermSwitchEntityDescription, ...] = (
         icon_on="mdi:fireplace",
         state_setoff=ActiveUnitMode.EndFireplace,
         icon_off="mdi:fireplace-off",
+        entity_exclude_if=ATTR_FIREPLACE_MODE,
         device_class=SwitchDeviceClass.SWITCH,
     ),
     DanthermSwitchEntityDescription(

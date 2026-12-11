@@ -90,6 +90,7 @@ from .modbus import (
     MODBUS_REGISTER_FILTER_LIFETIME,
     MODBUS_REGISTER_FILTER_REMAIN,
     MODBUS_REGISTER_FILTER_RESET,
+    MODBUS_REGISTER_FIREPLACE_PRESENT,
     MODBUS_REGISTER_FIRMWARE_VERSION,
     MODBUS_REGISTER_HAC_ACTIVE_COMPONENTS,
     MODBUS_REGISTER_HAC_AFTER_HEATER_EXTRACT_SETPOINT,
@@ -465,8 +466,8 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         async def exclude_from_entity_description(
             description: DanthermEntityDescription,
         ) -> bool:
-            """Exclude if any referenced entity is excluded."""
-            if description.entity_exclude_if is None or self.coordinator is None:
+            """Exclude from a callback or any referenced entity."""
+            if description.entity_exclude_if is None:
                 return False
 
             referenced_keys = (
@@ -475,6 +476,29 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                 else description.entity_exclude_if
             )
             for referenced_key in referenced_keys:
+                if hasattr(self, referenced_key):
+                    result = getattr(self, referenced_key)()
+                    if referenced_key.startswith("async_"):
+                        result = await result
+                    if result:
+                        return True
+                    continue
+
+                callback_name = f"get_{referenced_key}_exclude"
+                if hasattr(self, callback_name):
+                    if getattr(self, callback_name)():
+                        return True
+                    continue
+
+                callback_name = f"async_get_{referenced_key}_exclude"
+                if hasattr(self, callback_name):
+                    if await getattr(self, callback_name)():
+                        return True
+                    continue
+
+                if self.coordinator is None:
+                    continue
+
                 referenced_description = self.coordinator.get_entity_description(
                     referenced_key
                 )
@@ -1361,6 +1385,13 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         )
         _LOGGER.debug("Bypass damper = %s", self._bypass_damper)
         return self._bypass_damper
+
+    async def async_get_fireplace_mode_exclude(self) -> bool:
+        """Get fireplace mode exclude."""
+
+        result = await self._read_holding_uint32(MODBUS_REGISTER_FIREPLACE_PRESENT)
+        _LOGGER.debug("Fireplace preset = %s", result)
+        return bool(result == 0)
 
     @property
     def get_filter_lifetime(self) -> int | None:
