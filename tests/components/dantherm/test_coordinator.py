@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import custom_components.dantherm.coordinator as coordinator_mod
 from custom_components.dantherm.coordinator import DanthermCoordinator
@@ -197,6 +197,82 @@ class TestDanthermCoordinator:
 
         device.installed_components |= ComponentClass.HRC2
         assert await device.async_install_entity(description) is True
+
+    @pytest.mark.parametrize(
+        ("reference", "callback_name"),
+        [
+            ("dependent", "get_dependent_exclude"),
+            ("get_dependent_exclude", "get_dependent_exclude"),
+        ],
+    )
+    @pytest.mark.parametrize("excluded", [True, False])
+    async def test_installation_uses_entity_exclusion_callback(
+        self,
+        reference: str,
+        callback_name: str,
+        excluded: bool,
+    ) -> None:
+        """Installation uses an implicit or explicit exclusion callback."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if=reference,
+        )
+
+        with patch.object(
+            DanthermDevice,
+            callback_name,
+            return_value=excluded,
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is not excluded
+
+        coordinator.get_entity_description.assert_not_called()
+
+    @pytest.mark.parametrize("excluded", [True, False])
+    async def test_installation_awaits_async_entity_exclusion_callback(
+        self,
+        excluded: bool,
+    ) -> None:
+        """Installation supports async exclusion callbacks."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if="dependent",
+        )
+
+        with patch.object(
+            DanthermDevice,
+            "async_get_dependent_exclude",
+            new=AsyncMock(return_value=excluded),
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is not excluded
+
+        coordinator.get_entity_description.assert_not_called()
+
+    async def test_installation_awaits_explicit_async_exclusion_callback(
+        self,
+    ) -> None:
+        """Installation awaits an explicit async callback name."""
+        device = object.__new__(DanthermDevice)
+        device._coordinator = MagicMock()
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if="async_get_dependent_exclude",
+        )
+
+        with patch.object(
+            DanthermDevice,
+            "async_get_dependent_exclude",
+            new=AsyncMock(return_value=True),
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is False
 
     async def test_coordinator_initialization(
         self, hass: HomeAssistant, mock_hub, mock_config_entry
