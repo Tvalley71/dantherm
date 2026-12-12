@@ -123,7 +123,7 @@ def dantherm_modbus_entries(hass: HomeAssistant) -> set[str]:
 class DanthermConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Dantherm Modbus configflow."""
 
-    VERSION = 4  # Current version of the config flow
+    VERSION = 5  # Current version of the config flow
 
     def __init__(self) -> None:
         """Initialize the config flow."""
