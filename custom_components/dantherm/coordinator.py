@@ -109,6 +109,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         self._pending_min_read_delay = timedelta(
             milliseconds=ACTION_PENDING_MIN_READ_DELAY_MILLISECONDS
         )
+        self._current_update_data: dict[str, Any] | None = None
 
         # Flat lookup of all statically-defined entity descriptions by key.
         # Used as a fallback write path when an entity is disabled (not instantiated).
@@ -185,6 +186,16 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
     def supports_pending(self, entity_key: str) -> bool:
         """Return True when an entity key supports the pending attribute."""
         return entity_key in self._pending_supported_keys
+
+    def get_entity_state_from_data(self, entity_key: str, default: Any = None) -> Any:
+        """Get entity state from the current update or the last complete update."""
+        data = self._current_update_data
+        if data is None:
+            data = self.data
+        states = data.get(entity_key)
+        if isinstance(states, dict):
+            return states.get("state", default)
+        return default
 
     def _inject_pending_attr(self, entity_key: str, attrs: Any) -> Any:
         """Add pending attribute to supported entities."""
@@ -334,8 +345,12 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
 
             self._update_cycle += 1
             self._process_pending_transitions()
-            for entity in self._entities:
-                await self.async_update_entity(entity, data)
+            self._current_update_data = data
+            try:
+                for entity in self._entities:
+                    await self.async_update_entity(entity, data)
+            finally:
+                self._current_update_data = None
 
             config_entry_id = self._config_entry.entry_id
             # If flagged, reload the integration after fetching new data
@@ -715,7 +730,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
 
         # Get the current state for the entity described by the description.
         state = await self.async_get_entity_state(description)
-        if state is None:
+        if state is None and not description.data_allow_none:
             return None
 
         # Determine the appropriate icon for the entity based on its state and description.

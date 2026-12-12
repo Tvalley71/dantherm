@@ -60,6 +60,34 @@ async def _cancel_coordinator_tasks() -> None:
 class TestDanthermCoordinator:
     """Test DanthermCoordinator class."""
 
+    def test_entity_state_data_prefers_current_update(self) -> None:
+        """Entity state lookups must not fall back to the previous update."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.data = {"test": {"state": 1}}
+        coordinator._current_update_data = {"test": {"state": 2}}
+
+        assert coordinator.get_entity_state_from_data("test") == 2
+
+        coordinator._current_update_data = {}
+        assert coordinator.get_entity_state_from_data("test") is None
+
+        coordinator._current_update_data = None
+        assert coordinator.get_entity_state_from_data("test") == 1
+
+    async def test_calendar_data_allows_no_active_event(self) -> None:
+        """A calendar with no active event remains available."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.hub = MagicMock()
+        coordinator._pending_supported_keys = set()
+        coordinator.async_get_entity_state = AsyncMock(return_value=None)
+        description = DanthermEntityDescription(
+            key=ATTR_CALENDAR,
+            data_getinternal=ATTR_CALENDAR,
+            data_allow_none=True,
+        )
+
+        assert (await coordinator.async_get_entity_data(description))["state"] is None
+
     @pytest.mark.parametrize(
         ("state", "exclude_if", "exclude_above", "exclude_below", "expected"),
         [

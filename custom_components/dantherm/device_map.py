@@ -454,6 +454,7 @@ class DanthermEntityDescription(EntityDescription):
     data_address: int | None = None
     data_getinternal: str | None = None
     data_default: Any | None = None
+    data_allow_none: bool = False
     data_class: DataClass = DataClass.UInt32
 
     icon_zero: str | None = None
@@ -622,6 +623,7 @@ CALENDAR: DanthermCalendarEntityDescription = DanthermCalendarEntityDescription(
     key=ATTR_CALENDAR,
     icon="mdi:calendar",
     data_getinternal=ATTR_CALENDAR,
+    data_allow_none=True,
 )
 
 CLIMATES: tuple[DanthermClimateEntityDescription, ...] = (

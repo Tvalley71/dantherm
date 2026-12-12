@@ -600,10 +600,7 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         """Get entity state from coordinator."""
         if self.coordinator is None:
             return default
-        states = self.coordinator.data.get(entity, None)
-        if states is not None:
-            return states["state"]
-        return default
+        return self.coordinator.get_entity_state_from_data(entity, default)
 
     async def async_get_entity_state(self, entity: str, default: Any = None) -> Any:
         """Get entity state from coordinator."""
