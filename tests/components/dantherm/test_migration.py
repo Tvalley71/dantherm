@@ -256,6 +256,7 @@ async def test_setup_entry_does_not_reapply_legacy_sensor_filtering_migration(
     ):
         mock_device = mock_device_cls.return_value
         mock_device.async_init_and_connect = AsyncMock(return_value=MagicMock())
+        mock_device.async_get_fireplace_mode_exclude = AsyncMock(return_value=False)
         mock_device.async_start = AsyncMock()
         mock_device.async_init_after_start = AsyncMock()
         mock_device.disconnect_and_close = AsyncMock()
