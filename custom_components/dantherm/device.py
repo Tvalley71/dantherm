@@ -228,41 +228,57 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                 "history": deque(maxlen=5),
                 "max_change": 5,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "air_quality": {
                 "history": deque(maxlen=5),
                 "max_change": 50,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "carbon_dioxide": {
                 "history": deque(maxlen=5),
                 "max_change": 50,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "exhaust": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "extract": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "supply": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "outdoor": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "room": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
         }
 
@@ -2188,9 +2204,26 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         rolling_average = sum(history) / len(history)
 
         # If new value is a spike, return rolling average (reject spike)
-        if abs(new_value - rolling_average) > sensor_data["max_change"]:
+        max_change = sensor_data["max_change"]
+        if abs(new_value - rolling_average) > max_change:
+            candidate = sensor_data["outlier_candidate"]
+            if candidate is None or abs(new_value - candidate) > max_change:
+                sensor_data["outlier_candidate"] = new_value
+                sensor_data["outlier_count"] = 1
+            else:
+                sensor_data["outlier_count"] += 1
+
+            if sensor_data["outlier_count"] >= 2:
+                history.clear()
+                history.append(new_value)
+                sensor_data["initialized"] = False
+                sensor_data["outlier_candidate"] = None
+                sensor_data["outlier_count"] = 0
+                return new_value
             return float(round(rolling_average, 1))
 
         # Otherwise, accept new value and update history
         history.append(new_value)
+        sensor_data["outlier_candidate"] = None
+        sensor_data["outlier_count"] = 0
         return new_value

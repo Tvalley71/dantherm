@@ -195,6 +195,28 @@ async def test_carbon_dioxide_sensor_filtering(hass: HomeAssistant) -> None:
         assert await device.async_get_carbon_dioxide() == 800
 
 
+async def test_sensor_filtering_accepts_sustained_change(
+    hass: HomeAssistant,
+) -> None:
+    """A sustained reading change should become the new filter baseline."""
+    device = DanthermDevice(
+        hass,
+        "TestDevice",
+        "localhost",
+        1,
+        1,
+        5,
+        MockConfigEntry(domain="dantherm"),
+    )
+
+    for _ in range(5):
+        assert device._filter_sensor("carbon_dioxide", 800) == 800
+
+    assert device._filter_sensor("carbon_dioxide", 1000) == 800
+    assert device._filter_sensor("carbon_dioxide", 1000) == 1000
+    assert device._filter_sensor("carbon_dioxide", 1001) == 1000.5
+
+
 @pytest.mark.asyncio
 async def test_carbon_dioxide_sensor_filtering_disabled(
     hass: HomeAssistant,
