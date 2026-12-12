@@ -11,7 +11,12 @@ import pytest
 
 from homeassistant.components.climate import ClimateEntity, HVACAction, HVACMode
 from homeassistant.const import PRECISION_TENTHS, UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
+from homeassistant.util.unit_system import (
+    METRIC_SYSTEM,
+    US_CUSTOMARY_SYSTEM,
+    UnitSystem,
+)
 
 
 def create_climate() -> tuple[DanthermClimate, MagicMock]:
@@ -32,6 +37,38 @@ def test_climate_temperature_unit_uses_supported_api() -> None:
     else:
         assert climate.temperature_unit == UnitOfTemperature.CELSIUS
         assert "_attr_native_temperature_unit" not in DanthermClimate.__dict__
+
+
+@pytest.mark.parametrize(
+    ("units", "stored_temperature", "expected_temperature"),
+    [
+        (METRIC_SYSTEM, 24, 24),
+        (US_CUSTOMARY_SYSTEM, 75.2, 24),
+        (US_CUSTOMARY_SYSTEM, 90, 20),
+    ],
+)
+async def test_climate_restores_target_temperature_in_native_unit(
+    hass: HomeAssistant,
+    units: UnitSystem,
+    stored_temperature: float,
+    expected_temperature: float,
+) -> None:
+    """Test restoring a target temperature converts and validates its unit."""
+    climate, _ = create_climate()
+    climate.hass = hass
+    hass.config.units = units
+    climate.async_get_last_state = AsyncMock(
+        return_value=State(
+            "climate.test",
+            HVACMode.HEAT,
+            {"temperature": stored_temperature},
+        )
+    )
+
+    with patch.object(DanthermEntity, "async_added_to_hass", AsyncMock()):
+        await climate.async_added_to_hass()
+
+    assert climate.target_temperature == expected_temperature
 
 
 async def test_climate_setup_success() -> None:

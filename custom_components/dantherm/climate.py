@@ -16,6 +16,7 @@ from homeassistant.const import PRECISION_TENTHS, PRECISION_WHOLE, UnitOfTempera
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
 from .device import DanthermDevice
@@ -100,8 +101,18 @@ class DanthermClimate(ClimateEntity, DanthermEntity, RestoreEntity):
             return
 
         target_temperature = last_state.attributes.get(ATTR_TEMPERATURE)
-        if isinstance(target_temperature, int | float) and target_temperature > 0:
-            self._last_target_temperature = float(target_temperature)
+        if not isinstance(target_temperature, int | float) or isinstance(
+            target_temperature, bool
+        ):
+            return
+
+        restored_temperature = TemperatureConverter.convert(
+            float(target_temperature),
+            self.hass.config.units.temperature_unit,
+            UnitOfTemperature.CELSIUS,
+        )
+        if self.min_temp <= restored_temperature <= self.max_temp:
+            self._last_target_temperature = restored_temperature
             self._attr_target_temperature = self._last_target_temperature
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
