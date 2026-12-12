@@ -4,19 +4,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.dantherm import (
     _migrate_sensor_filtering_option,
+    _remove_unsupported_fireplace_entity,
     async_migrate_entry,
     async_setup_entry,
 )
 from custom_components.dantherm.const import DOMAIN
 from custom_components.dantherm.device_map import (
+    ATTR_FIREPLACE_MODE,
     ATTR_SENSOR_FILTERING,
     CONF_ENABLE_SENSOR_FILTERING,
 )
 import pytest
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_NAME, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from tests.common import MockConfigEntry
@@ -125,7 +128,7 @@ async def test_migrate_entry_v3_to_v4_sensor_filtering_from_store(
     migrated = await async_migrate_entry(hass, entry)
 
     assert migrated is True
-    assert entry.version == 4
+    assert entry.version == 5
     assert entry.options[CONF_ENABLE_SENSOR_FILTERING] is True
 
 
@@ -156,8 +159,69 @@ async def test_migrate_entry_v3_to_v4_sensor_filtering_unknown_store_value_defau
     migrated = await async_migrate_entry(hass, entry)
 
     assert migrated is True
-    assert entry.version == 4
+    assert entry.version == 5
     assert entry.options[CONF_ENABLE_SENSOR_FILTERING] is False
+
+
+@pytest.mark.asyncio
+async def test_migrate_entry_v4_to_v5(hass: HomeAssistant) -> None:
+    """Bump existing entries to the fireplace capability migration version."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Dantherm",
+        data={CONF_NAME: "Dantherm"},
+        options={},
+        version=4,
+        entry_id="entry_v4_to_v5",
+    )
+    await hass.config_entries.async_add(entry)
+
+    migrated = await async_migrate_entry(hass, entry)
+
+    assert migrated is True
+    assert entry.version == 5
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+async def test_remove_unsupported_fireplace_entity(
+    hass: HomeAssistant, excluded: bool
+) -> None:
+    """Remove only unsupported fireplace switches from the entity registry."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Dantherm",
+        data={CONF_NAME: "Dantherm"},
+        options={},
+        version=5,
+        entry_id="entry_fireplace_cleanup",
+    )
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    registry_entry = registry.async_get_or_create(
+        domain=Platform.SWITCH,
+        platform=DOMAIN,
+        unique_id=f"legacy_{ATTR_FIREPLACE_MODE}",
+        suggested_object_id=ATTR_FIREPLACE_MODE,
+        config_entry=entry,
+        translation_key=ATTR_FIREPLACE_MODE,
+    )
+    other_entry = registry.async_get_or_create(
+        domain=Platform.SWITCH,
+        platform=DOMAIN,
+        unique_id=f"{entry.entry_id}_away_mode",
+        suggested_object_id="away_mode",
+        config_entry=entry,
+        translation_key="away_mode",
+    )
+    device = MagicMock()
+    device.async_get_fireplace_mode_exclude = AsyncMock(return_value=excluded)
+
+    await _remove_unsupported_fireplace_entity(hass, entry, device)
+
+    assert (
+        registry.async_get(registry_entry.entity_id) is None
+    ) is excluded
+    assert registry.async_get(other_entry.entity_id) is not None
 
 
 @pytest.mark.asyncio
