@@ -352,7 +352,14 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             hac1_installed_components = await self._read_holding_uint32(
                 MODBUS_REGISTER_HAC_COMPONENTS
             )
-            self.hac1_installed_components = hac1_installed_components or 0
+            if hac1_installed_components is None:
+                _LOGGER.warning("Could not read HAC installed components from device")
+                if self._client is not None:
+                    self._client.close()
+                    self._client = None
+                self._attr_available = False
+                raise ValueError("Could not read HAC installed components from device")
+            self.hac1_installed_components = hac1_installed_components
             _LOGGER.debug(
                 "HAC installed components = %s", hex(self.hac1_installed_components)
             )

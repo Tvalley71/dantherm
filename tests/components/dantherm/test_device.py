@@ -34,6 +34,45 @@ from homeassistant.core import HomeAssistant
 from tests.common import MockConfigEntry
 
 
+async def test_init_fails_when_hac_components_unavailable(
+    hass: HomeAssistant,
+    standard_config_entry: MockConfigEntry,
+) -> None:
+    """Setup should retry when HAC components cannot be read."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+    client = MagicMock()
+    device._client = client
+    device._attr_available = True
+
+    with (
+        patch.object(device, "connect_and_verify", AsyncMock()),
+        patch.object(
+            device,
+            "_read_holding_uint32",
+            AsyncMock(
+                side_effect=[
+                    ComponentClass.HAC1,
+                    0,
+                    0,
+                    None,
+                ]
+            ),
+        ),
+        patch.object(device, "_read_holding_uint64", AsyncMock(return_value=0)),
+        patch.object(device, "get_device_ab_switch_position", AsyncMock()),
+        pytest.raises(
+            ValueError, match="Could not read HAC installed components from device"
+        ),
+    ):
+        await device.async_init_and_connect()
+
+    client.close.assert_called_once_with()
+    assert device._client is None
+    assert device._attr_available is False
+
+
 @pytest.mark.parametrize(
     ("installed_components", "hac1_installed_components", "automatic_available"),
     [
