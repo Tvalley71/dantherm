@@ -1305,11 +1305,10 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                 await self.async_get_entity_state(ATTR_ROOM_TEMPERATURE, None),
             )
 
-        if supply_active is None or extract_active is None or room_active is None:
-            return None
-
         if supply_active is True or extract_active is True or room_active is True:
             return True
+        if supply_active is None or extract_active is None or room_active is None:
+            return None
         return False
 
     async def async_get_after_heater_supply_setpoint(self) -> int | None:

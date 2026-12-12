@@ -611,6 +611,29 @@ async def test_after_heater_missing_temperature_returns_none(
         assert await device.async_get_after_heater_active() is None
 
 
+async def test_after_heater_active_zone_overrides_unknown_zone(
+    hass: HomeAssistant, standard_config_entry: MockConfigEntry
+) -> None:
+    """One active zone should prove heating despite another unknown zone."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+    entity_states = {
+        ATTR_SUPPLY_TEMPERATURE: None,
+        ATTR_AFTER_HEATER_SUPPLY_SETPOINT: 20,
+        ATTR_EXTRACT_TEMPERATURE: 18,
+        ATTR_AFTER_HEATER_EXTRACT_SETPOINT: 20,
+    }
+    device.hac1_active_components = Hac1ComponentClass.AfterHeater
+
+    with patch.object(
+        device,
+        "async_get_entity_state",
+        new=AsyncMock(side_effect=entity_states.get),
+    ):
+        assert await device.async_get_after_heater_active() is True
+
+
 async def test_after_heater_checks_room_setpoint_with_hrc2(
     hass: HomeAssistant, standard_config_entry: MockConfigEntry
 ) -> None:
