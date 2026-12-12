@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import logging
 from collections import deque
 from datetime import datetime
+import logging
 from types import MappingProxyType
 from typing import Any
+
+from propcache.api import cached_property
 
 from homeassistant.components.cover import CoverEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util.dt import now as ha_now
-from propcache.api import cached_property
 
 from .adaptive_manager import DanthermAdaptiveManager
 from .const import DEFAULT_NAME, DEVICE_TYPES
@@ -45,6 +45,8 @@ from .device_map import (
     CONF_HOME_MODE_TRIGGER,
     CONF_MANUFACTURER,
     MANUFACTURER_MAP,
+    OPERATION_SELECTIONS,
+    PRESET_MODES,
     STATE_AUTOMATIC,
     STATE_AWAY,
     STATE_FIREPLACE,
@@ -156,6 +158,8 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
     installed_components: int
     hac1_installed_components: int
     hac1_active_components: int | None
+    _operation_selections: list[str]
+    _preset_modes: list[str]
     _options: MappingProxyType[str, Any] | dict[str, Any]
     _filtered_sensors: dict[str, dict[str, Any]]
     # Note: coordinator property is overridden below
@@ -208,6 +212,9 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         self.installed_components = 0
         self.hac1_installed_components = 0
         self.hac1_active_components = None
+        self._operation_selections = OPERATION_SELECTIONS.copy()
+        self._preset_modes = PRESET_MODES.copy()
+        self._fireplace_present: bool | None = None
 
         # During config flow we may not have a ConfigEntry yet
         if config_entry is not None:
@@ -349,6 +356,8 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             _LOGGER.debug(
                 "HAC installed components = %s", hex(self.hac1_installed_components)
             )
+
+        await self.async_build_operation_selections()
 
         # Create coordinator only if we have a config_entry (not during config flow)
         if self._config_entry is not None:
@@ -710,6 +719,44 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
 
         _LOGGER.debug("Unknown mode of operation=%s", self._active_unit_mode)
         return STATE_MANUAL
+
+    @property
+    def get_operation_selections(self) -> list[str]:
+        """Get operation selections supported by this device."""
+        return self._operation_selections.copy()
+
+    @property
+    def get_preset_modes(self) -> list[str]:
+        """Get fan preset modes supported by this device."""
+        return self._preset_modes.copy()
+
+    def get_automatic_exclude(self) -> bool:
+        """Return whether automatic operation is unsupported."""
+        sensor_components = ComponentClass.RH_Senser | ComponentClass.VOC_sensor
+        return not (
+            self.installed_components & sensor_components
+            or self.hac1_installed_components & Hac1ComponentClass.CO2Sensor
+        )
+
+    def get_week_program_exclude(self) -> bool:
+        """Return whether week program operation is unsupported."""
+        return not bool(self.installed_components & ComponentClass.Week)
+
+    async def async_build_operation_selections(self) -> None:
+        """Build operation selections and preset modes for this device."""
+        excluded = {
+            STATE_AUTOMATIC: self.get_automatic_exclude(),
+            STATE_WEEKPROGRAM: self.get_week_program_exclude(),
+            STATE_FIREPLACE: await self.async_get_fireplace_mode_exclude(),
+        }
+        self._operation_selections = [
+            selection
+            for selection in OPERATION_SELECTIONS
+            if not excluded.get(selection, False)
+        ]
+        self._preset_modes = [
+            preset for preset in PRESET_MODES if not excluded.get(preset, False)
+        ]
 
     def get_current_operation(self) -> str | None:
         """Get current operation."""
@@ -1389,9 +1436,13 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
     async def async_get_fireplace_mode_exclude(self) -> bool:
         """Get fireplace mode exclude."""
 
+        if self._fireplace_present is not None:
+            return not self._fireplace_present
+
         result = await self._read_holding_uint32(MODBUS_REGISTER_FIREPLACE_PRESENT)
         _LOGGER.debug("Fireplace preset = %s", result)
-        return bool(result == 0)
+        self._fireplace_present = bool(result)
+        return not self._fireplace_present
 
     @property
     def get_filter_lifetime(self) -> int | None:
