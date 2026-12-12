@@ -1461,6 +1461,8 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
 
         result = await self._read_holding_uint32(MODBUS_REGISTER_FIREPLACE_PRESENT)
         _LOGGER.debug("Fireplace preset = %s", result)
+        if result is None:
+            raise ValueError("Could not read fireplace capability from device")
         self._fireplace_present = bool(result)
         return not self._fireplace_present
 

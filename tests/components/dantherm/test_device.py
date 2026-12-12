@@ -106,11 +106,9 @@ async def test_build_operation_selections_filters_automatic(
     assert mock_read.await_count == 1
 
 
-@pytest.mark.parametrize("fireplace_result", [None, 0])
 async def test_build_operation_selections_requires_confirmed_fireplace(
     hass: HomeAssistant,
     standard_config_entry: MockConfigEntry,
-    fireplace_result: int | None,
 ) -> None:
     """Fireplace mode should be excluded unless its register confirms support."""
     device = DanthermDevice(
@@ -118,12 +116,32 @@ async def test_build_operation_selections_requires_confirmed_fireplace(
     )
 
     with patch.object(
-        device, "_read_holding_uint32", return_value=fireplace_result
+        device, "_read_holding_uint32", return_value=0
     ):
         await device.async_build_operation_selections()
 
     assert STATE_FIREPLACE not in device.get_operation_selections
     assert STATE_FIREPLACE not in device.get_preset_modes
+
+
+async def test_build_operation_selections_retries_unknown_fireplace(
+    hass: HomeAssistant,
+    standard_config_entry: MockConfigEntry,
+) -> None:
+    """An unreadable fireplace capability should fail setup retryably."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+
+    with (
+        patch.object(device, "_read_holding_uint32", return_value=None),
+        pytest.raises(
+            ValueError, match="Could not read fireplace capability from device"
+        ),
+    ):
+        await device.async_build_operation_selections()
+
+    assert device._fireplace_present is None
 
 
 async def test_build_operation_selections_filters_device_features(
