@@ -21,16 +21,22 @@ from .const import DEFAULT_NAME, DEVICE_TYPES
 from .coordinator import DanthermCoordinator
 from .device_map import (
     ALARM_EVENT_TYPE_BY_CODE,
+    ATTR_AFTER_HEATER_EXTRACT_SETPOINT,
+    ATTR_AFTER_HEATER_ROOM_SETPOINT,
+    ATTR_AFTER_HEATER_SUPPLY_SETPOINT,
     ATTR_AIR_QUALITY,
     ATTR_AIR_QUALITY_LEVEL,
     ATTR_ALARM,
     ATTR_ALARM_EVENT,
     ATTR_BYPASS_DAMPER,
+    ATTR_EXTRACT_TEMPERATURE,
     ATTR_FILTER_EVENT,
     ATTR_FILTER_REMAIN,
     ATTR_HUMIDITY,
     ATTR_HUMIDITY_LEVEL,
     ATTR_INTERNAL_PREHEATER,
+    ATTR_ROOM_TEMPERATURE,
+    ATTR_SUPPLY_TEMPERATURE,
     CONF_BOOST_MODE_TRIGGER,
     CONF_DISABLE_NOTIFICATIONS,
     CONF_DISABLE_TEMPERATURE_UNKNOWN,
@@ -39,6 +45,8 @@ from .device_map import (
     CONF_HOME_MODE_TRIGGER,
     CONF_MANUFACTURER,
     MANUFACTURER_MAP,
+    OPERATION_SELECTIONS,
+    PRESET_MODES,
     STATE_AUTOMATIC,
     STATE_AWAY,
     STATE_FIREPLACE,
@@ -84,7 +92,17 @@ from .modbus import (
     MODBUS_REGISTER_FILTER_LIFETIME,
     MODBUS_REGISTER_FILTER_REMAIN,
     MODBUS_REGISTER_FILTER_RESET,
+    MODBUS_REGISTER_FIREPLACE_PRESENT,
     MODBUS_REGISTER_FIRMWARE_VERSION,
+    MODBUS_REGISTER_HAC_ACTIVE_COMPONENTS,
+    MODBUS_REGISTER_HAC_AFTER_HEATER_EXTRACT_SETPOINT,
+    MODBUS_REGISTER_HAC_AFTER_HEATER_ROOM_SETPOINT,
+    MODBUS_REGISTER_HAC_AFTER_HEATER_SUPPLY_SETPOINT,
+    MODBUS_REGISTER_HAC_CARBON_DIOXIDE,
+    MODBUS_REGISTER_HAC_CARBON_DIOXIDE_HIGH_THRESHOLD,
+    MODBUS_REGISTER_HAC_CARBON_DIOXIDE_LOW_THRESHOLD,
+    MODBUS_REGISTER_HAC_CARBON_DIOXIDE_MIDDLE_THRESHOLD,
+    MODBUS_REGISTER_HAC_COMPONENTS,
     MODBUS_REGISTER_HUMIDITY,
     MODBUS_REGISTER_HUMIDITY_SETPOINT,
     MODBUS_REGISTER_HUMIDITY_SETPOINT_SUMMER,
@@ -103,6 +121,7 @@ from .modbus import (
     MODBUS_REGISTER_WEEK_PROGRAM_SELECTION,
     ABSwitchPosition,
     DanthermModbus,
+    Hac1ComponentClass,
 )
 from .notifications import (
     async_create_key_value_notification,
@@ -137,6 +156,10 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
     _last_current_operation: str | None
     _coordinator: DanthermCoordinator | None
     installed_components: int
+    hac1_installed_components: int
+    hac1_active_components: int | None
+    _operation_selections: list[str]
+    _preset_modes: list[str]
     _options: MappingProxyType[str, Any] | dict[str, Any]
     _filtered_sensors: dict[str, dict[str, Any]]
     # Note: coordinator property is overridden below
@@ -187,6 +210,11 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         self._time_sync_pending = False
         self._coordinator: DanthermCoordinator | None = None
         self.installed_components = 0
+        self.hac1_installed_components = 0
+        self.hac1_active_components = None
+        self._operation_selections = OPERATION_SELECTIONS.copy()
+        self._preset_modes = PRESET_MODES.copy()
+        self._fireplace_present: bool | None = None
 
         # During config flow we may not have a ConfigEntry yet
         if config_entry is not None:
@@ -200,36 +228,57 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                 "history": deque(maxlen=5),
                 "max_change": 5,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "air_quality": {
                 "history": deque(maxlen=5),
                 "max_change": 50,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
+            },
+            "carbon_dioxide": {
+                "history": deque(maxlen=5),
+                "max_change": 50,
+                "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "exhaust": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "extract": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "supply": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "outdoor": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
             "room": {
                 "history": deque(maxlen=5),
                 "max_change": 2,
                 "initialized": False,
+                "outlier_candidate": None,
+                "outlier_count": 0,
             },
         }
 
@@ -272,6 +321,7 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         _LOGGER.info("Modbus setup completed successfully for %s", self._host)
 
         self.installed_components = 0
+        self.hac1_installed_components = 0
         components_read = False
 
         system_id = await self._read_holding_uint32(MODBUS_REGISTER_SYSTEM_ID)
@@ -315,9 +365,22 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         self._device_ab_switch_position = await self.get_device_ab_switch_position()
 
         if self.installed_components & ComponentClass.HAC1 == ComponentClass.HAC1:
-            await self._read_hac_controller()
-        else:
-            _LOGGER.debug("No HAC controller installed")
+            hac1_installed_components = await self._read_holding_uint32(
+                MODBUS_REGISTER_HAC_COMPONENTS
+            )
+            if hac1_installed_components is None:
+                _LOGGER.warning("Could not read HAC installed components from device")
+                if self._client is not None:
+                    self._client.close()
+                    self._client = None
+                self._attr_available = False
+                raise ValueError("Could not read HAC installed components from device")
+            self.hac1_installed_components = hac1_installed_components
+            _LOGGER.debug(
+                "HAC installed components = %s", hex(self.hac1_installed_components)
+            )
+
+        await self.async_build_operation_selections()
 
         # Create coordinator only if we have a config_entry (not during config flow)
         if self._config_entry is not None:
@@ -356,8 +419,6 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             await self.async_set_up_tracking_for_adaptive_triggers()
 
         # Remove chached properties
-        self.__dict__.pop("_get_humidity_entity_installed", None)
-        self.__dict__.pop("_get_air_quality_entity_installed", None)
         self.__dict__.pop("_get_boost_mode_trigger_available", None)
         self.__dict__.pop("_get_eco_mode_trigger_available", None)
         self.__dict__.pop("_get_home_mode_trigger_available", None)
@@ -370,11 +431,26 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         self, description: DanthermEntityDescription
     ) -> bool:
         """Test if the entity should be installed."""
+        return await self._async_install_entity(description, set())
+
+    async def _async_install_entity(
+        self,
+        description: DanthermEntityDescription,
+        resolving: set[str],
+    ) -> bool:
+        """Test if the entity should be installed, resolving dependency exclusions."""
+        if description.key in resolving:
+            _LOGGER.error(
+                "Circular entity exclusion detected for entity=%s", description.key
+            )
+            return False
+
+        resolving.add(description.key)
 
         def exclude_from_component_class(
             description: DanthermEntityDescription,
         ) -> bool:
-            """Check if entity must be excluded from component_class or not_component_class."""
+            """Check if entity must be excluded from component_class, not_component_class or hac_component_class."""
             if (
                 description.not_component_class
                 and (self.installed_components & description.not_component_class) != 0
@@ -382,7 +458,14 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                 return True
             if (
                 description.component_class
-                and (self.installed_components & description.component_class) == 0
+                and (self.installed_components & description.component_class)
+                != description.component_class
+            ):
+                return True
+            if (
+                description.hac1_component_class
+                and (self.hac1_installed_components & description.hac1_component_class)
+                == 0
             ):
                 return True
             return False
@@ -392,33 +475,15 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         ) -> bool:
             """Check if entity must be excluded if any of the data_exclude_if conditions are met."""
 
-            if (
-                description.data_exclude_if_above
-                or description.data_exclude_if_below
+            if self.coordinator is not None and (
+                description.data_exclude_if_above is not None
+                or description.data_exclude_if_below is not None
                 or description.data_exclude_if is not None
             ):
-                if self.coordinator is not None:
-                    entity_data = await self.coordinator.async_get_entity_data(
-                        description
-                    )
-                    if entity_data:
-                        state = entity_data["state"]
-
-                        if (
-                            (
-                                description.data_exclude_if is not None
-                                and description.data_exclude_if == state
-                            )
-                            or (
-                                description.data_exclude_if_above is not None
-                                and state >= description.data_exclude_if_above
-                            )
-                            or (
-                                description.data_exclude_if_below is not None
-                                and state <= description.data_exclude_if_below
-                            )
-                        ):
-                            return True
+                state = await self.coordinator.async_get_entity_state(
+                    description, apply_exclusions=False
+                )
+                return self.coordinator.is_state_excluded(description, state)
             return False
 
         async def exclude_from_firmware_version(
@@ -430,13 +495,69 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
                     return True
             return False
 
-        install = True
-        if (
-            exclude_from_component_class(description)
-            or await exclude_from_entity_state(description)
-            or await exclude_from_firmware_version(description)
-        ):
-            install = False
+        async def exclude_from_entity_description(
+            description: DanthermEntityDescription,
+        ) -> bool:
+            """Exclude from a callback or any referenced entity."""
+            if description.entity_exclude_if is None:
+                return False
+
+            referenced_keys = (
+                (description.entity_exclude_if,)
+                if isinstance(description.entity_exclude_if, str)
+                else description.entity_exclude_if
+            )
+            for referenced_key in referenced_keys:
+                if hasattr(self, referenced_key):
+                    result = getattr(self, referenced_key)()
+                    if referenced_key.startswith("async_"):
+                        result = await result
+                    if result:
+                        return True
+                    continue
+
+                callback_name = f"get_{referenced_key}_exclude"
+                if hasattr(self, callback_name):
+                    if getattr(self, callback_name)():
+                        return True
+                    continue
+
+                callback_name = f"async_get_{referenced_key}_exclude"
+                if hasattr(self, callback_name):
+                    if await getattr(self, callback_name)():
+                        return True
+                    continue
+
+                if self.coordinator is None:
+                    continue
+
+                referenced_description = self.coordinator.get_entity_description(
+                    referenced_key
+                )
+                if referenced_description is None:
+                    _LOGGER.error(
+                        "Entity=%s references unknown entity=%s",
+                        description.key,
+                        referenced_key,
+                    )
+                    return True
+
+                if not await self._async_install_entity(
+                    referenced_description, resolving
+                ):
+                    return True
+
+            return False
+
+        try:
+            install = not (
+                exclude_from_component_class(description)
+                or await exclude_from_entity_state(description)
+                or await exclude_from_firmware_version(description)
+                or await exclude_from_entity_description(description)
+            )
+        finally:
+            resolving.remove(description.key)
 
         if install:
             return True
@@ -489,15 +610,22 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
 
         return device_id
 
-    def get_entity_state_from_coordinator(
+    def _get_entity_state_from_coordinator(
         self, entity: str, default: Any = None
     ) -> Any:
         """Get entity state from coordinator."""
         if self.coordinator is None:
             return default
-        states = self.coordinator.data.get(entity, None)
-        if states:
-            return states["state"]
+        return self.coordinator.get_entity_state_from_data(entity, default)
+
+    async def async_get_entity_state(self, entity: str, default: Any = None) -> Any:
+        """Get entity state from coordinator."""
+
+        state = self._get_entity_state_from_coordinator(entity, None)
+        if state is None:
+            state = await self.coordinator.async_get_entity_state_from_entity_id(entity)
+        if state is not None:
+            return state
         return default
 
     @property
@@ -611,6 +739,44 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
 
         _LOGGER.debug("Unknown mode of operation=%s", self._active_unit_mode)
         return STATE_MANUAL
+
+    @property
+    def get_operation_selections(self) -> list[str]:
+        """Get operation selections supported by this device."""
+        return self._operation_selections.copy()
+
+    @property
+    def get_preset_modes(self) -> list[str]:
+        """Get fan preset modes supported by this device."""
+        return self._preset_modes.copy()
+
+    def get_automatic_exclude(self) -> bool:
+        """Return whether automatic operation is unsupported."""
+        sensor_components = ComponentClass.RH_Senser | ComponentClass.VOC_sensor
+        return not (
+            self.installed_components & sensor_components
+            or self.hac1_installed_components & Hac1ComponentClass.CO2Sensor
+        )
+
+    def get_week_program_exclude(self) -> bool:
+        """Return whether week program operation is unsupported."""
+        return not bool(self.installed_components & ComponentClass.Week)
+
+    async def async_build_operation_selections(self) -> None:
+        """Build operation selections and preset modes for this device."""
+        excluded = {
+            STATE_AUTOMATIC: self.get_automatic_exclude(),
+            STATE_WEEKPROGRAM: self.get_week_program_exclude(),
+            STATE_FIREPLACE: await self.async_get_fireplace_mode_exclude(),
+        }
+        self._operation_selections = [
+            selection
+            for selection in OPERATION_SELECTIONS
+            if not excluded.get(selection, False)
+        ]
+        self._preset_modes = [
+            preset for preset in PRESET_MODES if not excluded.get(preset, False)
+        ]
 
     def get_current_operation(self) -> str | None:
         """Get current operation."""
@@ -1046,6 +1212,171 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             return {"events": self.events.to_list()}
         return None
 
+    async def async_get_carbon_dioxide(self) -> int | None:
+        """Get carbon dioxide."""
+
+        result = await self._read_holding_uint32(MODBUS_REGISTER_HAC_CARBON_DIOXIDE)
+        _LOGGER.debug("Carbon dioxide = %s", result)
+        if not self._sensor_filtering or result is None:
+            return result
+        filtered_result = self._filter_sensor("carbon_dioxide", float(result))
+        return int(filtered_result)
+
+    async def async_get_carbon_dioxide_low_threshold(self) -> int | None:
+        """Get carbon dioxide low threshold."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_LOW_THRESHOLD
+        )
+        _LOGGER.debug("Carbon dioxide low threshold = %s", result)
+        return result
+
+    async def async_get_carbon_dioxide_middle_threshold(self) -> int | None:
+        """Get carbon dioxide middle threshold."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_MIDDLE_THRESHOLD
+        )
+        _LOGGER.debug("Carbon dioxide middle threshold = %s", result)
+        return result
+
+    async def async_get_carbon_dioxide_high_threshold(self) -> int | None:
+        """Get carbon dioxide high threshold."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_HIGH_THRESHOLD
+        )
+        _LOGGER.debug("Carbon dioxide high threshold = %s", result)
+        return result
+
+    async def async_get_hac1_active_components(self) -> int | None:
+        """Get HAC active components."""
+
+        self.hac1_active_components = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_ACTIVE_COMPONENTS
+        )
+        _LOGGER.debug("HAC active components = %s", self.hac1_active_components)
+        return self.hac1_active_components
+
+    def _get_after_heater_active(
+        self, setpoint: int | None, temperature: float | None
+    ) -> bool | None:
+        """Check if after heater is active based on setpoint and temperature."""
+
+        if self.hac1_active_components is None:
+            return None
+
+        # Check if the after heater component is not active
+        if (
+            self.hac1_active_components & Hac1ComponentClass.AfterHeater
+            != Hac1ComponentClass.AfterHeater
+        ):
+            return False
+
+        if setpoint == 0:  # If the setpoint is 0, the temperature is not checked
+            return False
+
+        if setpoint is None or temperature is None:
+            return None
+
+        return temperature < setpoint
+
+    async def async_get_after_heater_active(self) -> bool | None:
+        """Check if after heater is active."""
+
+        # Get the active status for supply.
+        supply_active = self._get_after_heater_active(
+            await self.async_get_entity_state(ATTR_AFTER_HEATER_SUPPLY_SETPOINT, None),
+            await self.async_get_entity_state(ATTR_SUPPLY_TEMPERATURE, None),
+        )
+        # Get the active status for extract.
+        extract_active = self._get_after_heater_active(
+            await self.async_get_entity_state(ATTR_AFTER_HEATER_EXTRACT_SETPOINT, None),
+            await self.async_get_entity_state(ATTR_EXTRACT_TEMPERATURE, None),
+        )
+
+        # Get the active status for room if HRC remote is present.
+        room_active = False
+        if self.installed_components & ComponentClass.HRC2 == ComponentClass.HRC2:
+            room_active = self._get_after_heater_active(
+                await self.async_get_entity_state(
+                    ATTR_AFTER_HEATER_ROOM_SETPOINT, None
+                ),
+                await self.async_get_entity_state(ATTR_ROOM_TEMPERATURE, None),
+            )
+
+        if supply_active is True or extract_active is True or room_active is True:
+            return True
+        if supply_active is None or extract_active is None or room_active is None:
+            return None
+        return False
+
+    async def async_get_after_heater_supply_setpoint(self) -> int | None:
+        """Get after heater supply setpoint."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_SUPPLY_SETPOINT
+        )
+        _LOGGER.debug("After heater supply setpoint = %s", result)
+        return result
+
+    async def async_get_after_heater_extract_setpoint(self) -> int | None:
+        """Get after heater extract setpoint."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_EXTRACT_SETPOINT
+        )
+        _LOGGER.debug("After heater extract setpoint = %s", result)
+        return result
+
+    async def async_get_after_heater_room_setpoint(self) -> int | None:
+        """Get after heater room setpoint."""
+
+        result = await self._read_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_ROOM_SETPOINT
+        )
+        _LOGGER.debug("After heater room setpoint = %s", result)
+        return result
+
+    async def _async_get_after_heater_thermostat(
+        self,
+        setpoint: int | None,
+        temperature: float | None,
+    ) -> dict[str, float | int | bool | str | None]:
+        """Get thermostat state for an after-heater temperature zone."""
+        return {
+            "current_temperature": temperature,
+            "target_temperature": setpoint,
+            "heating": self._get_after_heater_active(setpoint, temperature),
+        }
+
+    async def async_get_after_heater_supply_control(
+        self,
+    ) -> dict[str, float | int | bool | str | None]:
+        """Get supply after-heater control state."""
+        return await self._async_get_after_heater_thermostat(
+            await self.async_get_entity_state(ATTR_AFTER_HEATER_SUPPLY_SETPOINT, None),
+            await self.async_get_entity_state(ATTR_SUPPLY_TEMPERATURE, None),
+        )
+
+    async def async_get_after_heater_extract_control(
+        self,
+    ) -> dict[str, float | int | bool | str | None]:
+        """Get extract after-heater control state."""
+        return await self._async_get_after_heater_thermostat(
+            await self.async_get_entity_state(ATTR_AFTER_HEATER_EXTRACT_SETPOINT, None),
+            await self.async_get_entity_state(ATTR_EXTRACT_TEMPERATURE, None),
+        )
+
+    async def async_get_after_heater_room_control(
+        self,
+    ) -> dict[str, float | int | bool | str | None]:
+        """Get room after-heater control state."""
+        return await self._async_get_after_heater_thermostat(
+            await self.async_get_entity_state(ATTR_AFTER_HEATER_ROOM_SETPOINT, None),
+            await self.async_get_entity_state(ATTR_ROOM_TEMPERATURE, None),
+        )
+
     @property
     def get_features_attrs(self) -> dict[str, bool]:
         """Get feattures attributes."""
@@ -1102,20 +1433,6 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         """Get home mode trigger available."""
         return bool(self._options.get(CONF_HOME_MODE_TRIGGER, False))
 
-    @cached_property
-    def _get_humidity_entity_installed(self) -> bool:
-        """Check if the humidity entity is installed (cached)."""
-        return self.coordinator is not None and self.coordinator.is_entity_installed(
-            ATTR_HUMIDITY
-        )
-
-    @cached_property
-    def _get_air_quality_entity_installed(self) -> bool:
-        """Check if the air quality entity is installed (cached)."""
-        return self.coordinator is not None and self.coordinator.is_entity_installed(
-            ATTR_AIR_QUALITY
-        )
-
     async def set_alarm_reset(self, value: int | None = None) -> None:
         """Set alarm reset."""
 
@@ -1135,15 +1452,31 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         _LOGGER.debug("Bypass damper = %s", self._bypass_damper)
         return self._bypass_damper
 
-    async def async_get_filter_lifetime(self) -> int | None:
+    async def async_get_fireplace_mode_exclude(self) -> bool:
+        """Get fireplace mode exclude."""
+
+        if self._fireplace_present is not None:
+            return not self._fireplace_present
+
+        result = await self._read_holding_uint32(MODBUS_REGISTER_FIREPLACE_PRESENT)
+        _LOGGER.debug("Fireplace preset = %s", result)
+        if result is None:
+            raise ValueError("Could not read fireplace capability from device")
+        self._fireplace_present = bool(result)
+        return not self._fireplace_present
+
+    @property
+    def get_filter_lifetime(self) -> int | None:
         """Get filter lifetime."""
         return self._filter_lifetime
 
-    async def async_get_filter_remain(self) -> int | None:
+    @property
+    def get_filter_remain(self) -> int | None:
         """Get filter remain."""
         return self._filter_remain
 
-    async def async_get_filter_remain_level(self) -> int | None:
+    @property
+    def get_filter_remain_level(self) -> int | None:
         """Get filter remain level."""
         return self._filter_remain_level
 
@@ -1479,6 +1812,54 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             MODBUS_REGISTER_HUMIDITY_SETPOINT_SUMMER, value
         )
 
+    async def set_after_heater_supply_setpoint(self, value: float) -> None:
+        """Set after-heater supply setpoint."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_SUPPLY_SETPOINT, int(value)
+        )
+
+    async def set_after_heater_extract_setpoint(self, value: float) -> None:
+        """Set after-heater extract setpoint."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_EXTRACT_SETPOINT, int(value)
+        )
+
+    async def set_after_heater_room_setpoint(self, value: float) -> None:
+        """Set after-heater room setpoint."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_AFTER_HEATER_ROOM_SETPOINT, int(value)
+        )
+
+    async def set_carbon_dioxide_low_threshold(self, value: int) -> None:
+        """Set carbon dioxide low threshold."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_LOW_THRESHOLD, int(value)
+        )
+
+    async def set_carbon_dioxide_middle_threshold(self, value: int) -> None:
+        """Set carbon dioxide middle threshold."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_MIDDLE_THRESHOLD, int(value)
+        )
+
+    async def set_carbon_dioxide_high_threshold(self, value: int) -> None:
+        """Set carbon dioxide high threshold."""
+        await self._write_holding_uint32(
+            MODBUS_REGISTER_HAC_CARBON_DIOXIDE_HIGH_THRESHOLD, int(value)
+        )
+
+    async def set_after_heater_supply_control(self, value: float) -> None:
+        """Set supply after-heater control target."""
+        await self.set_after_heater_supply_setpoint(value)
+
+    async def set_after_heater_extract_control(self, value: float) -> None:
+        """Set extract after-heater control target."""
+        await self.set_after_heater_extract_setpoint(value)
+
+    async def set_after_heater_room_control(self, value: float) -> None:
+        """Set room after-heater control target."""
+        await self.set_after_heater_room_setpoint(value)
+
     async def set_air_quality_low_threshold(self, value: int) -> None:
         """Set air quality low threshold."""
 
@@ -1598,16 +1979,13 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
     async def async_get_humidity_level(self) -> str | None:
         """Get humidity level with hysteresis."""
 
-        if self._get_humidity_entity_installed:
-            humidity = self.get_entity_state_from_coordinator(ATTR_HUMIDITY, None)
-        else:
-            humidity = await self._read_holding_uint32(MODBUS_REGISTER_HUMIDITY)
+        humidity = await self.async_get_entity_state(ATTR_HUMIDITY, None)
 
         if humidity is None:
             _LOGGER.debug("Humidity Level is not available")
             return None
 
-        previous = self.get_entity_state_from_coordinator(ATTR_HUMIDITY_LEVEL, None)
+        previous = self._get_entity_state_from_coordinator(ATTR_HUMIDITY_LEVEL, None)
 
         if previous == 0 and humidity > 32:
             level = 1
@@ -1669,16 +2047,13 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
     async def async_get_air_quality_level(self) -> str | None:
         """Get air quality level with hysteresis."""
 
-        if self._get_air_quality_entity_installed:
-            air_quality = self.get_entity_state_from_coordinator(ATTR_AIR_QUALITY, None)
-        else:
-            air_quality = await self._read_holding_uint32(MODBUS_REGISTER_AIR_QUALITY)
+        air_quality = await self.async_get_entity_state(ATTR_AIR_QUALITY, None)
 
         if air_quality is None:
             _LOGGER.debug("Air Quality Level is not available")
             return None
 
-        previous = self.get_entity_state_from_coordinator(ATTR_AIR_QUALITY_LEVEL, None)
+        previous = self._get_entity_state_from_coordinator(ATTR_AIR_QUALITY_LEVEL, None)
 
         if previous == 0 and air_quality > 650:
             level = 1
@@ -1830,9 +2205,26 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         rolling_average = sum(history) / len(history)
 
         # If new value is a spike, return rolling average (reject spike)
-        if abs(new_value - rolling_average) > sensor_data["max_change"]:
+        max_change = sensor_data["max_change"]
+        if abs(new_value - rolling_average) > max_change:
+            candidate = sensor_data["outlier_candidate"]
+            if candidate is None or abs(new_value - candidate) > max_change:
+                sensor_data["outlier_candidate"] = new_value
+                sensor_data["outlier_count"] = 1
+            else:
+                sensor_data["outlier_count"] += 1
+
+            if sensor_data["outlier_count"] >= 2:
+                history.clear()
+                history.append(new_value)
+                sensor_data["initialized"] = False
+                sensor_data["outlier_candidate"] = None
+                sensor_data["outlier_count"] = 0
+                return new_value
             return float(round(rolling_average, 1))
 
         # Otherwise, accept new value and update history
         history.append(new_value)
+        sensor_data["outlier_candidate"] = None
+        sensor_data["outlier_count"] = 0
         return new_value

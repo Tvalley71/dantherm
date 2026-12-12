@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
-from config.custom_components.dantherm.adaptive_manager import (
+from custom_components.dantherm.adaptive_manager import (
     AdaptiveEventStack,
     DanthermAdaptiveManager,
 )
-from config.custom_components.dantherm.device_map import (
+from custom_components.dantherm.device_map import (
     STATE_AWAY,
     STATE_BOOST,
     STATE_ECO,
@@ -123,7 +123,7 @@ class TestComprehensiveCalendarTriggerIntegration:
                 return "auto"  # Target operations
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
         adaptive_manager.get_current_operation = Mock(return_value=STATE_HOME)
         adaptive_manager._operation_change_timeout = now - timedelta(minutes=1)
 
@@ -142,7 +142,7 @@ class TestComprehensiveCalendarTriggerIntegration:
         }
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             # Set up translation responses
             def translate_side_effect(hass, text):
@@ -284,7 +284,7 @@ class TestComprehensiveCalendarTriggerIntegration:
                 return "auto"  # Target operations
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
 
         # Initialize triggers for switch modes that we'll be testing
         adaptive_manager._adaptive_triggers = {
@@ -329,7 +329,7 @@ class TestComprehensiveCalendarTriggerIntegration:
         )
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             for summary, state, entity_id, uid in events:
                 mock_translate.return_value = state
@@ -523,6 +523,22 @@ class TestAdaptiveEventStack:
         assert event_stack.top()["event"] == STATE_BOOST
         assert event_stack.top()["previous"] == initial_op
 
+    def test_remove_middle_item_adjusts_chain(
+        self, event_stack: AdaptiveEventStack
+    ) -> None:
+        """Removing a middle item should preserve the operation restore chain."""
+        event_stack.push(STATE_ECO, STATE_HOME, STATE_ECO)
+        event_stack.push(STATE_NIGHT, STATE_ECO, STATE_NIGHT)
+        event_stack.push(STATE_BOOST, STATE_NIGHT, STATE_BOOST)
+
+        night_item = event_stack.lookup(STATE_NIGHT)
+        assert night_item is not None
+        event_stack.remove_item(night_item)
+
+        assert event_stack.top()["event"] == STATE_BOOST
+        assert event_stack.top()["previous"] == STATE_ECO
+        assert event_stack.pop_event(STATE_BOOST) == STATE_ECO
+
     # TODO: This test needs to be updated to match actual stack behavior
     # The current implementation adds new events rather than replacing existing ones
     # def test_update_existing_event_repositions(self, event_stack):
@@ -608,7 +624,7 @@ class TestCalendarNestedEvents:
         adaptive_manager.get_device_entities = Mock(return_value=[mock_entity])
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -646,7 +662,7 @@ class TestCalendarNestedEvents:
         adaptive_manager._operation_change_timeout = ha_now() - timedelta(minutes=1)
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = "custom_mode"  # Not in switch_map
             adaptive_manager.get_current_operation = Mock(return_value=STATE_HOME)
@@ -680,7 +696,7 @@ class TestCalendarNestedEvents:
         )
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -710,7 +726,7 @@ class TestCalendarNestedEvents:
         adaptive_manager.get_device_entities = Mock(return_value=[mock_entity])
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -743,7 +759,7 @@ class TestCalendarNestedEvents:
         )
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = "week_program"
             adaptive_manager.get_current_operation = Mock(return_value="week_program")
@@ -778,7 +794,7 @@ class TestCalendarNestedEvents:
         adaptive_manager.get_device_entities = Mock(return_value=[mock_entity])
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_FIREPLACE
 
@@ -811,7 +827,7 @@ class TestCalendarNestedEvents:
         )
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             # Mock translation responses
             def translate_side_effect(hass, text):
@@ -933,7 +949,7 @@ class TestCalendarTriggerIntegration:
         mock_entity.translation_key = "boost_mode"
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 

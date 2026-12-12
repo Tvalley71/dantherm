@@ -1,11 +1,13 @@
 """The device mapping."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Final
 
 from homeassistant.components.binary_sensor import BinarySensorEntityDescription
 from homeassistant.components.button import ButtonEntityDescription
 from homeassistant.components.calendar import CalendarEntityDescription
+from homeassistant.components.climate import ClimateEntityDescription
 from homeassistant.components.cover import (
     CoverDeviceClass,
     CoverEntityDescription,
@@ -36,6 +38,7 @@ from .modbus import (
     MODBUS_REGISTER_INTERNAL_PREHEATER_DUTYCYCLE,
     MODBUS_REGISTER_WORK_TIME,
     DataClass,
+    Hac1ComponentClass,
 )
 
 REQUIRED_PYMODBUS_VERSION = "3.8.3"
@@ -245,6 +248,41 @@ ATTR_ALARM_RESET: Final = "alarm_reset"
 
 ATTR_ACTIONS_PENDING: Final = "actions_pending"
 
+ATTR_ALARM_EVENT: Final = "alarm_event"
+ATTR_FILTER_EVENT: Final = "filter_event"
+ALARM_EVENT_TYPE_BY_CODE: Final = {
+    1: "alarm_exhaust_air_fan",
+    2: "alarm_supply_air_fan",
+    3: "alarm_bypass_damper",
+    4: "alarm_outdoor_air",
+    5: "alarm_supply_air",
+    6: "alarm_extract_air",
+    7: "alarm_exhaust_air",
+    8: "alarm_room_air",
+    9: "alarm_rh",
+    10: "alarm_outdoor_temperature",
+    11: "alarm_supply_temperature",
+    12: "alarm_overtemperature",
+    13: "alarm_communication_error",
+    14: "alarm_fire",
+    15: "alarm_high_waterlevel",
+    16: "alarm_fire_protection",
+}
+ALARM_EVENT_TYPES: Final = list(ALARM_EVENT_TYPE_BY_CODE.values())
+
+ATTR_CARBON_DIOXIDE: Final = "carbon_dioxide"
+ATTR_CARBON_DIOXIDE_LOW_THRESHOLD: Final = "carbon_dioxide_low_threshold"
+ATTR_CARBON_DIOXIDE_MIDDLE_THRESHOLD: Final = "carbon_dioxide_middle_threshold"
+ATTR_CARBON_DIOXIDE_HIGH_THRESHOLD: Final = "carbon_dioxide_high_threshold"
+ATTR_AFTER_HEATER_ACTIVE: Final = "after_heater_active"
+ATTR_AFTER_HEATER_SUPPLY_SETPOINT: Final = "after_heater_supply_setpoint"
+ATTR_AFTER_HEATER_EXTRACT_SETPOINT: Final = "after_heater_extract_setpoint"
+ATTR_AFTER_HEATER_ROOM_SETPOINT: Final = "after_heater_room_setpoint"
+
+ATTR_AFTER_HEATER_SUPPLY_CONTROL: Final = "after_heater_supply_control"
+ATTR_AFTER_HEATER_EXTRACT_CONTROL: Final = "after_heater_extract_control"
+ATTR_AFTER_HEATER_ROOM_CONTROL: Final = "after_heater_room_control"
+
 ATTR_FEATURES: Final = "features"
 
 CONF_DISABLE_NOTIFICATIONS: Final = "disable_notifications"
@@ -416,6 +454,7 @@ class DanthermEntityDescription(EntityDescription):
     data_address: int | None = None
     data_getinternal: str | None = None
     data_default: Any | None = None
+    data_allow_none: bool = False
     data_class: DataClass = DataClass.UInt32
 
     icon_zero: str | None = None
@@ -432,6 +471,10 @@ class DanthermEntityDescription(EntityDescription):
     component_class: int | None = None
     not_component_class: int | None = None
 
+    hac1_component_class: Hac1ComponentClass | None = None
+
+    entity_exclude_if: str | Collection[str] | None = None
+
 
 @dataclass(frozen=True)
 class DanthermButtonEntityDescription(
@@ -445,6 +488,13 @@ class DanthermCalendarEntityDescription(
     DanthermEntityDescription, CalendarEntityDescription
 ):
     """Dantherm Calendar Entity Description."""
+
+
+@dataclass(frozen=True)
+class DanthermClimateEntityDescription(
+    DanthermEntityDescription, ClimateEntityDescription
+):
+    """Dantherm Climate Entity Description."""
 
 
 @dataclass(frozen=True)
@@ -545,6 +595,13 @@ BINARY_SENSORS: tuple[DanthermBinarySensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
     ),
+    DanthermBinarySensorEntityDescription(
+        key=ATTR_AFTER_HEATER_ACTIVE,
+        icon="mdi:heat-wave",
+        data_getinternal=ATTR_AFTER_HEATER_ACTIVE,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
 )
 
 BUTTONS: tuple[DanthermButtonEntityDescription, ...] = (
@@ -562,45 +619,39 @@ BUTTONS: tuple[DanthermButtonEntityDescription, ...] = (
     ),
 )
 
-ATTR_ALARM_EVENT: Final = "alarm_event"
-ATTR_FILTER_EVENT: Final = "filter_event"
-ALARM_EVENT_TYPE_BY_CODE: Final = {
-    1: "alarm_exhaust_air_fan",
-    2: "alarm_supply_air_fan",
-    3: "alarm_bypass_damper",
-    4: "alarm_outdoor_air",
-    5: "alarm_supply_air",
-    6: "alarm_extract_air",
-    7: "alarm_exhaust_air",
-    8: "alarm_room_air",
-    9: "alarm_rh",
-    10: "alarm_outdoor_temperature",
-    11: "alarm_supply_temperature",
-    12: "alarm_overtemperature",
-    13: "alarm_communication_error",
-    14: "alarm_fire",
-    15: "alarm_high_waterlevel",
-    16: "alarm_fire_protection",
-}
-ALARM_EVENT_TYPES: Final = list(ALARM_EVENT_TYPE_BY_CODE.values())
-
-EVENTS: tuple[DanthermEventEntityDescription, ...] = (
-    DanthermEventEntityDescription(
-        key=ATTR_ALARM_EVENT,
-        icon="mdi:alert-circle",
-        event_types=ALARM_EVENT_TYPES,
-    ),
-    DanthermEventEntityDescription(
-        key=ATTR_FILTER_EVENT,
-        icon="mdi:air-filter",
-        event_types=["filter_warning", "filter_expired"],
-    ),
-)
-
 CALENDAR: DanthermCalendarEntityDescription = DanthermCalendarEntityDescription(
     key=ATTR_CALENDAR,
     icon="mdi:calendar",
     data_getinternal=ATTR_CALENDAR,
+    data_allow_none=True,
+)
+
+CLIMATES: tuple[DanthermClimateEntityDescription, ...] = (
+    DanthermClimateEntityDescription(
+        key=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
+        data_setinternal=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
+        data_getinternal=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
+    DanthermClimateEntityDescription(
+        key=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
+        data_setinternal=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
+        data_getinternal=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
+    DanthermClimateEntityDescription(
+        key=ATTR_AFTER_HEATER_ROOM_CONTROL,
+        data_setinternal=ATTR_AFTER_HEATER_ROOM_CONTROL,
+        data_getinternal=ATTR_AFTER_HEATER_ROOM_CONTROL,
+        component_class=ComponentClass.HAC1 | ComponentClass.HRC2,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+        entity_exclude_if=(
+            ATTR_AFTER_HEATER_ROOM_SETPOINT,
+            ATTR_ROOM_TEMPERATURE,
+        ),
+    ),
 )
 
 COVERS: tuple[DanthermCoverEntityDescription, ...] = (
@@ -617,6 +668,19 @@ COVERS: tuple[DanthermCoverEntityDescription, ...] = (
         state_closed=BypassDamperState.Closed,
         component_class=ComponentClass.Bypass,
         device_class=CoverDeviceClass.DAMPER,
+    ),
+)
+
+EVENTS: tuple[DanthermEventEntityDescription, ...] = (
+    DanthermEventEntityDescription(
+        key=ATTR_ALARM_EVENT,
+        icon="mdi:alert-circle",
+        event_types=ALARM_EVENT_TYPES,
+    ),
+    DanthermEventEntityDescription(
+        key=ATTR_FILTER_EVENT,
+        icon="mdi:air-filter",
+        event_types=["filter_warning", "filter_expired"],
     ),
 )
 
@@ -851,6 +915,103 @@ NUMBERS: tuple[DanthermNumberEntityDescription, ...] = (
         mode=NumberMode.BOX,
         entity_category=EntityCategory.CONFIG,
     ),
+    DanthermNumberEntityDescription(
+        key=ATTR_CARBON_DIOXIDE_LOW_THRESHOLD,
+        icon="mdi:molecule-co2",
+        data_setinternal=ATTR_CARBON_DIOXIDE_LOW_THRESHOLD,
+        data_getinternal=ATTR_CARBON_DIOXIDE_LOW_THRESHOLD,
+        native_max_value=65535,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="ppm",
+        mode=NumberMode.BOX,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.CO2Sensor,
+    ),
+    DanthermNumberEntityDescription(
+        key=ATTR_CARBON_DIOXIDE_MIDDLE_THRESHOLD,
+        icon="mdi:molecule-co2",
+        data_setinternal=ATTR_CARBON_DIOXIDE_MIDDLE_THRESHOLD,
+        data_getinternal=ATTR_CARBON_DIOXIDE_MIDDLE_THRESHOLD,
+        native_max_value=65535,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="ppm",
+        mode=NumberMode.BOX,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.CO2Sensor,
+    ),
+    DanthermNumberEntityDescription(
+        key=ATTR_CARBON_DIOXIDE_HIGH_THRESHOLD,
+        icon="mdi:molecule-co2",
+        data_setinternal=ATTR_CARBON_DIOXIDE_HIGH_THRESHOLD,
+        data_getinternal=ATTR_CARBON_DIOXIDE_HIGH_THRESHOLD,
+        native_max_value=65535,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="ppm",
+        mode=NumberMode.BOX,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.CO2Sensor,
+    ),
+    DanthermNumberEntityDescription(
+        key=ATTR_AFTER_HEATER_SUPPLY_SETPOINT,
+        icon="mdi:water-percent",
+        data_setinternal=ATTR_AFTER_HEATER_SUPPLY_SETPOINT,
+        data_getinternal=ATTR_AFTER_HEATER_SUPPLY_SETPOINT,
+        native_max_value=30,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="°C",
+        mode=NumberMode.SLIDER,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
+    DanthermNumberEntityDescription(
+        key=ATTR_AFTER_HEATER_EXTRACT_SETPOINT,
+        icon="mdi:water-percent",
+        data_setinternal=ATTR_AFTER_HEATER_EXTRACT_SETPOINT,
+        data_getinternal=ATTR_AFTER_HEATER_EXTRACT_SETPOINT,
+        native_max_value=30,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="°C",
+        mode=NumberMode.SLIDER,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
+    DanthermNumberEntityDescription(
+        key=ATTR_AFTER_HEATER_ROOM_SETPOINT,
+        icon="mdi:water-percent",
+        data_setinternal=ATTR_AFTER_HEATER_ROOM_SETPOINT,
+        data_getinternal=ATTR_AFTER_HEATER_ROOM_SETPOINT,
+        native_max_value=30,
+        native_min_value=0,
+        native_step=1,
+        native_unit_of_measurement="°C",
+        mode=NumberMode.SLIDER,
+        entity_registry_visible_default=True,
+        entity_registry_enabled_default=False,
+        entity_exclude_if=ATTR_ROOM_TEMPERATURE,
+        entity_category=EntityCategory.CONFIG,
+        component_class=ComponentClass.HAC1 | ComponentClass.HRC2,
+        hac1_component_class=Hac1ComponentClass.AfterHeater,
+    ),
 )
 
 SELECTS: tuple[DanthermSelectEntityDescription, ...] = (
@@ -1070,6 +1231,17 @@ SENSORS: tuple[DanthermSensorEntityDescription, ...] = (
         data_getinternal=ATTR_ADAPTIVE_STATE,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    DanthermSensorEntityDescription(
+        key=ATTR_CARBON_DIOXIDE,
+        icon="mdi:molecule-co2",
+        data_getinternal=ATTR_CARBON_DIOXIDE,
+        data_exclude_if=0,
+        native_unit_of_measurement="ppm",
+        device_class=SensorDeviceClass.CO2,
+        state_class=SensorStateClass.MEASUREMENT,
+        component_class=ComponentClass.HAC1,
+        hac1_component_class=Hac1ComponentClass.CO2Sensor,
+    ),
     # DanthermSensorEntityDescription(
     #    key=ATTR_FEATURES,
     #    icon="mdi:function",
@@ -1108,6 +1280,7 @@ SWITCHES: tuple[DanthermSwitchEntityDescription, ...] = (
         icon_on="mdi:fireplace",
         state_setoff=ActiveUnitMode.EndFireplace,
         icon_off="mdi:fireplace-off",
+        entity_exclude_if=ATTR_FIREPLACE_MODE,
         device_class=SwitchDeviceClass.SWITCH,
     ),
     DanthermSwitchEntityDescription(

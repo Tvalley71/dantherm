@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from config.custom_components.dantherm.adaptive_manager import DanthermAdaptiveManager
-from config.custom_components.dantherm.device_map import STATE_BOOST, STATE_HOME
+from custom_components.dantherm.adaptive_manager import DanthermAdaptiveManager
+from custom_components.dantherm.device_map import STATE_BOOST, STATE_HOME
 import pytest
 
 from homeassistant.components.calendar import CalendarEvent
@@ -46,7 +46,7 @@ def adaptive_manager(mock_coordinator, mock_calendar):
     manager.get_current_operation = Mock(return_value=STATE_HOME)
     manager._set_adaptive_target_operation = AsyncMock()
     manager.get_device_entities = Mock(return_value=[])
-    manager.get_entity_state_from_coordinator = Mock(return_value=None)
+    manager._get_entity_state_from_coordinator = Mock(return_value=None)
     manager._get_adaptive_trigger_timeout = Mock(
         return_value=ha_now() + timedelta(hours=1)
     )
@@ -92,14 +92,14 @@ class TestTriggerCalendarInteraction:
                 return "auto"  # Target operation
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
 
         # Mock the event_exists and push_event methods
         adaptive_manager.event_exists = Mock(return_value=False)  # First time
         adaptive_manager.push_event = Mock(return_value=True)  # Event becomes top
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -152,7 +152,7 @@ class TestTriggerCalendarInteraction:
         )
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary",
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary",
             return_value=STATE_BOOST,
         ):
             await adaptive_manager._update_adaptive_calendar_state("start", event)
@@ -175,7 +175,7 @@ class TestTriggerCalendarInteraction:
                 return "auto"  # Target operation
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
 
         # Mock the event_exists and push_event methods
         adaptive_manager.event_exists = Mock(return_value=False)  # First time
@@ -221,7 +221,7 @@ class TestTriggerCalendarInteraction:
                 return "level_3"  # Target operation
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
         adaptive_manager.event_exists = Mock(return_value=False)
         adaptive_manager.push_event = Mock(return_value=True)
 
@@ -255,7 +255,7 @@ class TestTriggerCalendarInteraction:
                 return "level_1"
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
         adaptive_manager.event_exists = Mock(return_value=False)
 
         # Mock push_event to actually use the stack
@@ -302,7 +302,7 @@ class TestTriggerCalendarInteraction:
                 return "auto"
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
         adaptive_manager.event_exists = Mock(return_value=True)  # Event already exists
         adaptive_manager.update_event = Mock()
 
@@ -349,7 +349,7 @@ class TestTriggerCalendarInteraction:
         adaptive_manager.get_device_entities = Mock(return_value=[mock_entity])
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -389,7 +389,7 @@ class TestTriggerCalendarInteraction:
         adaptive_manager.get_device_entities = Mock(return_value=[mock_entity])
 
         with patch(
-            "config.custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
+            "custom_components.dantherm.adaptive_manager.async_get_adaptive_state_from_summary"
         ) as mock_translate:
             mock_translate.return_value = STATE_BOOST
 
@@ -418,7 +418,7 @@ class TestTriggerChangeEvents:
                 return True  # Switch is on
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
 
         event_data = {
             "old_state": Mock(state=STATE_OFF),
@@ -449,7 +449,7 @@ class TestTriggerChangeEvents:
                 return True  # Switch is on
             return default
 
-        adaptive_manager.get_entity_state_from_coordinator = mock_get_entity_state
+        adaptive_manager._get_entity_state_from_coordinator = mock_get_entity_state
 
         event_data = {
             "old_state": Mock(state=STATE_ON),

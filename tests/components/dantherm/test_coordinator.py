@@ -3,14 +3,16 @@
 import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-import config.custom_components.dantherm.coordinator as coordinator_mod
-from config.custom_components.dantherm.coordinator import DanthermCoordinator
-from config.custom_components.dantherm.device_map import (
+import custom_components.dantherm.coordinator as coordinator_mod
+from custom_components.dantherm.coordinator import DanthermCoordinator
+from custom_components.dantherm.device import DanthermDevice
+from custom_components.dantherm.device_map import (
     ATTR_ACTIONS_PENDING,
     ATTR_CALENDAR,
     CONF_ENABLE_TIME_SYNCHRONIZATION,
+    ComponentClass,
     DanthermEntityDescription,
     DanthermSwitchEntityDescription,
 )
@@ -57,6 +59,250 @@ async def _cancel_coordinator_tasks() -> None:
 
 class TestDanthermCoordinator:
     """Test DanthermCoordinator class."""
+
+    def test_entity_state_data_prefers_current_update(self) -> None:
+        """Entity state lookups must not fall back to the previous update."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.data = {"test": {"state": 1}}
+        coordinator._current_update_data = {"test": {"state": 2}}
+
+        assert coordinator.get_entity_state_from_data("test") == 2
+
+        coordinator._current_update_data = {}
+        assert coordinator.get_entity_state_from_data("test") is None
+
+        coordinator._current_update_data = None
+        assert coordinator.get_entity_state_from_data("test") == 1
+
+    async def test_calendar_data_allows_no_active_event(self) -> None:
+        """A calendar with no active event remains available."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.hub = MagicMock()
+        coordinator._pending_supported_keys = set()
+        coordinator.async_get_entity_state = AsyncMock(return_value=None)
+        description = DanthermEntityDescription(
+            key=ATTR_CALENDAR,
+            data_getinternal=ATTR_CALENDAR,
+            data_allow_none=True,
+        )
+
+        assert (await coordinator.async_get_entity_data(description))["state"] is None
+
+    @pytest.mark.parametrize(
+        ("state", "exclude_if", "exclude_above", "exclude_below", "expected"),
+        [
+            (0, 0, None, None, None),
+            (1, 0, None, None, 1),
+            (70, None, 70, None, None),
+            (71, None, 70, None, None),
+            (69, None, 70, None, 69),
+            (-40, None, None, -40, None),
+            (-41, None, None, -40, None),
+            (-39, None, None, -40, -39),
+            (0, None, 0, None, None),
+            (0, None, None, 0, None),
+            (None, None, 70, -40, None),
+        ],
+    )
+    async def test_entity_state_exclusions(
+        self,
+        hass: HomeAssistant,
+        mock_hub: MagicMock,
+        mock_config_entry: MockConfigEntry,
+        state: int | None,
+        exclude_if: int | None,
+        exclude_above: int | None,
+        exclude_below: int | None,
+        expected: int | None,
+    ) -> None:
+        """Return None for excluded values, including inclusive boundaries."""
+        coordinator = DanthermCoordinator(
+            hass, "TestDevice", mock_hub, 30, mock_config_entry
+        )
+        mock_hub.async_get_test = AsyncMock(return_value=state)
+        description = DanthermEntityDescription(
+            key="test",
+            data_getinternal="test",
+            data_exclude_if=exclude_if,
+            data_exclude_if_above=exclude_above,
+            data_exclude_if_below=exclude_below,
+        )
+
+        assert await coordinator.async_get_entity_state(description) == expected
+        entity_data = await coordinator.async_get_entity_data(description)
+        if expected is None:
+            assert entity_data is None
+        else:
+            assert entity_data["state"] == expected
+        await coordinator.async_shutdown()
+
+    @pytest.mark.parametrize(
+        ("state", "exclude_if", "exclude_above", "installed"),
+        [
+            (0, 0, None, False),
+            (1, 0, None, True),
+            (0, None, 0, False),
+            (None, None, 0, True),
+        ],
+    )
+    async def test_installation_preserves_exclusion_check(
+        self,
+        hass: HomeAssistant,
+        mock_hub: MagicMock,
+        mock_config_entry: MockConfigEntry,
+        state: int | None,
+        exclude_if: int | None,
+        exclude_above: int | None,
+        installed: bool,
+    ) -> None:
+        """Installation still checks the unfiltered value."""
+        coordinator = DanthermCoordinator(
+            hass, "TestDevice", mock_hub, 30, mock_config_entry
+        )
+        mock_hub.async_get_test = AsyncMock(return_value=state)
+        device = DanthermDevice(
+            hass, "TestDevice", "localhost", 1, 1, 5, mock_config_entry
+        )
+        device.coordinator = coordinator
+        description = DanthermEntityDescription(
+            key="test",
+            data_getinternal="test",
+            data_exclude_if=exclude_if,
+            data_exclude_if_above=exclude_above,
+        )
+
+        assert await device.async_install_entity(description) is installed
+        await coordinator.async_shutdown()
+
+    async def test_installation_follows_referenced_entity_exclusion(
+        self,
+    ) -> None:
+        """Installation follows the referenced entity's exclusion result."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        referenced = DanthermEntityDescription(
+            key="referenced",
+            component_class=ComponentClass.HAC1,
+        )
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if="referenced",
+        )
+        coordinator.get_entity_description.return_value = referenced
+        device.installed_components = 0
+
+        assert await device.async_install_entity(description) is False
+
+        device.installed_components = ComponentClass.HAC1
+        assert await device.async_install_entity(description) is True
+
+    async def test_installation_excludes_if_any_referenced_entity_is_excluded(
+        self,
+    ) -> None:
+        """Installation is excluded if one of several references is excluded."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        available = DanthermEntityDescription(
+            key="available",
+            component_class=ComponentClass.HAC1,
+        )
+        excluded = DanthermEntityDescription(
+            key="excluded",
+            component_class=ComponentClass.HRC2,
+        )
+        descriptions = {
+            "available": available,
+            "excluded": excluded,
+        }
+        coordinator.get_entity_description.side_effect = descriptions.get
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if=["available", "excluded"],
+        )
+        device.installed_components = ComponentClass.HAC1
+
+        assert await device.async_install_entity(description) is False
+
+        device.installed_components |= ComponentClass.HRC2
+        assert await device.async_install_entity(description) is True
+
+    @pytest.mark.parametrize(
+        ("reference", "callback_name"),
+        [
+            ("dependent", "get_dependent_exclude"),
+            ("get_dependent_exclude", "get_dependent_exclude"),
+        ],
+    )
+    @pytest.mark.parametrize("excluded", [True, False])
+    async def test_installation_uses_entity_exclusion_callback(
+        self,
+        reference: str,
+        callback_name: str,
+        excluded: bool,
+    ) -> None:
+        """Installation uses an implicit or explicit exclusion callback."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if=reference,
+        )
+
+        with patch.object(
+            DanthermDevice,
+            callback_name,
+            return_value=excluded,
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is not excluded
+
+        coordinator.get_entity_description.assert_not_called()
+
+    @pytest.mark.parametrize("excluded", [True, False])
+    async def test_installation_awaits_async_entity_exclusion_callback(
+        self,
+        excluded: bool,
+    ) -> None:
+        """Installation supports async exclusion callbacks."""
+        device = object.__new__(DanthermDevice)
+        coordinator = MagicMock()
+        device._coordinator = coordinator
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if="dependent",
+        )
+
+        with patch.object(
+            DanthermDevice,
+            "async_get_dependent_exclude",
+            new=AsyncMock(return_value=excluded),
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is not excluded
+
+        coordinator.get_entity_description.assert_not_called()
+
+    async def test_installation_awaits_explicit_async_exclusion_callback(
+        self,
+    ) -> None:
+        """Installation awaits an explicit async callback name."""
+        device = object.__new__(DanthermDevice)
+        device._coordinator = MagicMock()
+        description = DanthermEntityDescription(
+            key="dependent",
+            entity_exclude_if="async_get_dependent_exclude",
+        )
+
+        with patch.object(
+            DanthermDevice,
+            "async_get_dependent_exclude",
+            new=AsyncMock(return_value=True),
+            create=True,
+        ):
+            assert await device.async_install_entity(description) is False
 
     async def test_coordinator_initialization(
         self, hass: HomeAssistant, mock_hub, mock_config_entry

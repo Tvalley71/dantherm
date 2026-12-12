@@ -1,5 +1,6 @@
 """Fan implementation."""
 
+from dataclasses import replace
 import logging
 from typing import Any
 
@@ -45,6 +46,7 @@ async def async_setup_entry(
     entities = []
     for description in FANS:
         if await device.async_install_entity(description):
+            description = replace(description, preset_modes=device.get_preset_modes)
             fan = DanthermFan(device, description)
             entities.append(fan)
 
@@ -90,7 +92,7 @@ class DanthermFan(FanEntity, DanthermEntity):
     @property
     def preset_modes(self) -> list[str] | None:
         """Return a list of available preset modes."""
-        return self._attr_preset_modes
+        return self._device.get_preset_modes
 
     @property
     def preset_mode(self) -> str | None:

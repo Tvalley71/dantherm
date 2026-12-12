@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import timedelta
-import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -23,6 +23,7 @@ from .device_map import (
     ATTR_CALENDAR,
     BINARY_SENSORS,
     BUTTONS,
+    CLIMATES,
     CONF_ENABLE_TIME_SYNCHRONIZATION,
     COVERS,
     FANS,
@@ -31,6 +32,7 @@ from .device_map import (
     SENSORS,
     SWITCHES,
     TIMETEXTS,
+    ComponentClass,
     DanthermEntityDescription,
     DanthermSwitchEntityDescription,
 )
@@ -107,6 +109,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         self._pending_min_read_delay = timedelta(
             milliseconds=ACTION_PENDING_MIN_READ_DELAY_MILLISECONDS
         )
+        self._current_update_data: dict[str, Any] | None = None
 
         # Flat lookup of all statically-defined entity descriptions by key.
         # Used as a fallback write path when an entity is disabled (not instantiated).
@@ -115,6 +118,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             for tuple_ in (
                 BINARY_SENSORS,
                 BUTTONS,
+                CLIMATES,
                 COVERS,
                 FANS,
                 NUMBERS,
@@ -182,6 +186,16 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
     def supports_pending(self, entity_key: str) -> bool:
         """Return True when an entity key supports the pending attribute."""
         return entity_key in self._pending_supported_keys
+
+    def get_entity_state_from_data(self, entity_key: str, default: Any = None) -> Any:
+        """Get entity state from the current update or the last complete update."""
+        data = self._current_update_data
+        if data is None:
+            data = self.data
+        states = data.get(entity_key)
+        if isinstance(states, dict):
+            return states.get("state", default)
+        return default
 
     def _inject_pending_attr(self, entity_key: str, attrs: Any) -> Any:
         """Add pending attribute to supported entities."""
@@ -322,10 +336,21 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             # Read bypass maximum temperature
             await self.hub.async_get_bypass_maximum_temperature()
 
+            # Read HAC1 active components if HAC1 is installed
+            if (
+                self.hub.installed_components & ComponentClass.HAC1
+                == ComponentClass.HAC1
+            ):
+                await self.hub.async_get_hac1_active_components()
+
             self._update_cycle += 1
             self._process_pending_transitions()
-            for entity in self._entities:
-                await self.async_update_entity(entity, data)
+            self._current_update_data = data
+            try:
+                for entity in self._entities:
+                    await self.async_update_entity(entity, data)
+            finally:
+                self._current_update_data = None
 
             config_entry_id = self._config_entry.entry_id
             # If flagged, reload the integration after fetching new data
@@ -494,6 +519,16 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             getattr(entity, "key", entity.entity_id) == key for entity in self._entities
         )
 
+    def get_entity_description(
+        self, entity_id: str
+    ) -> DanthermEntityDescription | None:
+        """Get the entity description by entity id."""
+
+        description = self._all_descriptions.get(entity_id)
+        if description is not None:
+            return description
+        return None
+
     async def async_update_entity(
         self, entity: Entity, data: dict[str, Any]
     ) -> dict[str, Any]:
@@ -520,6 +555,82 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             return
         self.data.update({description.key: {"state": last_state}})
         entity.async_write_ha_state()
+
+    async def async_get_entity_state_from_entity_id(
+        self, entity_id: str, default: Any = None
+    ) -> Any:
+        """Get the entity state from entity id."""
+
+        description = self.get_entity_description(entity_id)
+        if description is None:
+            return default
+        state = await self.async_get_entity_state(description)
+        if state is None:
+            return default
+        return state
+
+    @staticmethod
+    def is_state_excluded(description: DanthermEntityDescription, state: Any) -> bool:
+        """Check whether a state matches the description's exclusion conditions."""
+        if state is None:
+            return False
+        return (
+            (
+                description.data_exclude_if is not None
+                and state == description.data_exclude_if
+            )
+            or (
+                description.data_exclude_if_above is not None
+                and state >= description.data_exclude_if_above
+            )
+            or (
+                description.data_exclude_if_below is not None
+                and state <= description.data_exclude_if_below
+            )
+        )
+
+    async def async_get_entity_state(
+        self, description: DanthermEntityDescription, *, apply_exclusions: bool = True
+    ) -> Any:
+        """Get the entity state from the entity description."""
+
+        if not isinstance(description, DanthermEntityDescription):
+            return None
+
+        state = None
+        if description.data_getavailable:
+            if not getattr(self.hub, f"get_{description.data_getavailable}", True):
+                return None
+            if not getattr(
+                self.hub, f"get_{description.data_getavailable}_available", True
+            ):
+                return None
+
+        if description.data_getunknown and (
+            getattr(self.hub, f"get_{description.data_getunknown}", False)
+            or getattr(self.hub, f"get_{description.data_getunknown}_unknown", False)
+        ):
+            state = None
+        elif description.data_getinternal:
+            if description.key == ATTR_CALENDAR:
+                state = self.get_stored_entity_state(
+                    description.key, description.data_default
+                )
+            elif hasattr(self.hub, f"async_get_{description.data_getinternal}"):
+                state = await getattr(
+                    self.hub, f"async_get_{description.data_getinternal}"
+                )()
+            else:
+                state = getattr(self.hub, f"get_{description.data_getinternal}")
+        elif description.data_address:
+            state = await self.hub.read_holding_registers(description=description)
+        else:
+            state = self.get_stored_entity_state(
+                description.key, description.data_default
+            )
+        if apply_exclusions and self.is_state_excluded(description, state):
+            return None
+        return state
 
     async def async_set_entity_state_from_entity_id(
         self, entity_id: str, state: Any
@@ -617,38 +728,12 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
     ) -> Any:
         """Get entity data from description, state, icon and attributes."""
 
-        state = None
-        if description.data_getavailable:
-            if not getattr(self.hub, f"get_{description.data_getavailable}", True):
-                return None
-            if not getattr(
-                self.hub, f"get_{description.data_getavailable}_available", True
-            ):
-                return None
+        # Get the current state for the entity described by the description.
+        state = await self.async_get_entity_state(description)
+        if state is None and not description.data_allow_none:
+            return None
 
-        if description.data_getunknown and (
-            getattr(self.hub, f"get_{description.data_getunknown}", False)
-            or getattr(self.hub, f"get_{description.data_getunknown}_unknown", False)
-        ):
-            state = None
-        elif description.data_getinternal:
-            if description.key == ATTR_CALENDAR:
-                state = self.get_stored_entity_state(
-                    description.key, description.data_default
-                )
-            elif hasattr(self.hub, f"async_get_{description.data_getinternal}"):
-                state = await getattr(
-                    self.hub, f"async_get_{description.data_getinternal}"
-                )()
-            else:
-                state = getattr(self.hub, f"get_{description.data_getinternal}")
-        elif description.data_address:
-            state = await self.hub.read_holding_registers(description=description)
-        else:
-            state = self.get_stored_entity_state(
-                description.key, description.data_default
-            )
-
+        # Determine the appropriate icon for the entity based on its state and description.
         icon = None
         if hasattr(self.hub, f"get_{description.key}_icon"):
             icon = getattr(self.hub, f"get_{description.key}_icon")
@@ -658,6 +743,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             elif description.icon:
                 icon = description.icon
 
+        # Retrieve the attributes for the entity, either from the hub or by default.
         attrs = None
         if hasattr(self.hub, f"get_{description.key}_attrs"):
             attrs = getattr(self.hub, f"get_{description.key}_attrs")
@@ -665,6 +751,8 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             attrs = getattr(self.hub, f"async_get_{description.key}_attrs")
 
         attrs = self._inject_pending_attr(description.key, attrs)
+
+        # Return the collected entity data as a dictionary.
         return {"state": state, "icon": icon, "attrs": attrs}
 
     async def _set_entity_state(self, entity: Entity, state: Any) -> None:

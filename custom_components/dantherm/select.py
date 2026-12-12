@@ -1,5 +1,6 @@
 """Select implementation."""
 
+from dataclasses import replace
 import logging
 
 from homeassistant.components.select import SelectEntity
@@ -9,7 +10,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .device import DanthermDevice
-from .device_map import SELECTS, DanthermSelectEntityDescription
+from .device_map import (
+    ATTR_OPERATION_SELECTION,
+    SELECTS,
+    DanthermSelectEntityDescription,
+)
 from .entity import DanthermEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +44,10 @@ async def async_setup_entry(
     entities = []
     for description in SELECTS:
         if await device.async_install_entity(description):
+            if description.key == ATTR_OPERATION_SELECTION:
+                description = replace(
+                    description, options=device.get_operation_selections
+                )
             select = DanthermSelect(device, description)
             entities.append(select)
 
