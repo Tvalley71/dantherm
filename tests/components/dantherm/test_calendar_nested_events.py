@@ -523,6 +523,22 @@ class TestAdaptiveEventStack:
         assert event_stack.top()["event"] == STATE_BOOST
         assert event_stack.top()["previous"] == initial_op
 
+    def test_remove_middle_item_adjusts_chain(
+        self, event_stack: AdaptiveEventStack
+    ) -> None:
+        """Removing a middle item should preserve the operation restore chain."""
+        event_stack.push(STATE_ECO, STATE_HOME, STATE_ECO)
+        event_stack.push(STATE_NIGHT, STATE_ECO, STATE_NIGHT)
+        event_stack.push(STATE_BOOST, STATE_NIGHT, STATE_BOOST)
+
+        night_item = event_stack.lookup(STATE_NIGHT)
+        assert night_item is not None
+        event_stack.remove_item(night_item)
+
+        assert event_stack.top()["event"] == STATE_BOOST
+        assert event_stack.top()["previous"] == STATE_ECO
+        assert event_stack.pop_event(STATE_BOOST) == STATE_ECO
+
     # TODO: This test needs to be updated to match actual stack behavior
     # The current implementation adds new events rather than replacing existing ones
     # def test_update_existing_event_repositions(self, event_stack):

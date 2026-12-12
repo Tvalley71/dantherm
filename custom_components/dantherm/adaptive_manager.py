@@ -892,12 +892,17 @@ class AdaptiveEventStack(deque[dict[str, Any]]):
 
         Returns the operation of the removed event if it was the top event, otherwise None.
         """
-        result = None
-        if value in self:
-            if self.top() == value:
-                result = value.get("previous")
-            super().remove(value)
-        return result
+        try:
+            idx = self.index(value)
+        except ValueError:
+            return None
+
+        super().remove(value)
+        if idx == 0:
+            return value.get("previous")
+
+        self[idx - 1]["previous"] = value.get("previous")
+        return None
 
     def top(self) -> dict[str, Any] | None:
         """Return the top event of the stack."""
