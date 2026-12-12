@@ -12,6 +12,14 @@ from custom_components.dantherm.device_map import (
     ATTR_EXTRACT_TEMPERATURE,
     ATTR_ROOM_TEMPERATURE,
     ATTR_SUPPLY_TEMPERATURE,
+    STATE_AUTOMATIC,
+    STATE_AWAY,
+    STATE_FIREPLACE,
+    STATE_MANUAL,
+    STATE_NIGHT,
+    STATE_STANDBY,
+    STATE_SUMMER,
+    STATE_WEEKPROGRAM,
     ComponentClass,
     DanthermEventEntityDescription,
 )
@@ -24,6 +32,102 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from tests.common import MockConfigEntry
+
+
+@pytest.mark.parametrize(
+    ("installed_components", "hac1_installed_components", "automatic_available"),
+    [
+        (0, 0, False),
+        (ComponentClass.RH_Senser, 0, True),
+        (ComponentClass.VOC_sensor, 0, True),
+        (ComponentClass.HAC1, Hac1ComponentClass.CO2Sensor, True),
+    ],
+)
+async def test_build_operation_selections_filters_automatic(
+    hass: HomeAssistant,
+    standard_config_entry: MockConfigEntry,
+    installed_components: int,
+    hac1_installed_components: int,
+    automatic_available: bool,
+) -> None:
+    """Operation selections should only include automatic with a sensor."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+    device.installed_components = installed_components
+    device.hac1_installed_components = hac1_installed_components
+
+    with patch.object(
+        device, "_read_holding_uint32", return_value=0
+    ) as mock_read:
+        await device.async_build_operation_selections()
+
+    assert (STATE_AUTOMATIC in device.get_operation_selections) is automatic_available
+    assert (STATE_AUTOMATIC in device.get_preset_modes) is automatic_available
+    assert mock_read.await_count == 1
+
+
+@pytest.mark.parametrize("fireplace_result", [None, 0])
+async def test_build_operation_selections_requires_confirmed_fireplace(
+    hass: HomeAssistant,
+    standard_config_entry: MockConfigEntry,
+    fireplace_result: int | None,
+) -> None:
+    """Fireplace mode should be excluded unless its register confirms support."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+
+    with patch.object(
+        device, "_read_holding_uint32", return_value=fireplace_result
+    ):
+        await device.async_build_operation_selections()
+
+    assert STATE_FIREPLACE not in device.get_operation_selections
+    assert STATE_FIREPLACE not in device.get_preset_modes
+
+
+async def test_build_operation_selections_filters_device_features(
+    hass: HomeAssistant,
+    standard_config_entry: MockConfigEntry,
+) -> None:
+    """Operation selections should reflect week program and fireplace support."""
+    device = DanthermDevice(
+        hass, "TestDevice", "localhost", 502, 1, 5, standard_config_entry
+    )
+
+    with patch.object(
+        device, "_read_holding_uint32", return_value=0
+    ) as mock_read:
+        await device.async_build_operation_selections()
+
+    assert device.get_operation_selections == [
+        STATE_STANDBY,
+        STATE_MANUAL,
+        STATE_AWAY,
+        STATE_SUMMER,
+        STATE_NIGHT,
+    ]
+    assert device.get_preset_modes == [
+        STATE_MANUAL,
+        STATE_AWAY,
+        STATE_SUMMER,
+    ]
+
+    device.installed_components = ComponentClass.Week
+    device._fireplace_present = True
+    await device.async_build_operation_selections()
+
+    assert device.get_operation_selections == [
+        STATE_STANDBY,
+        STATE_MANUAL,
+        STATE_WEEKPROGRAM,
+        STATE_AWAY,
+        STATE_SUMMER,
+        STATE_FIREPLACE,
+        STATE_NIGHT,
+    ]
+    mock_read.assert_awaited_once()
 
 
 @pytest.mark.asyncio
