@@ -101,9 +101,11 @@ class TestDanthermCoordinator:
         )
 
         assert await coordinator.async_get_entity_state(description) == expected
-        assert (await coordinator.async_get_entity_data(description))[
-            "state"
-        ] == expected
+        entity_data = await coordinator.async_get_entity_data(description)
+        if expected is None:
+            assert entity_data is None
+        else:
+            assert entity_data["state"] == expected
         await coordinator.async_shutdown()
 
     @pytest.mark.parametrize(

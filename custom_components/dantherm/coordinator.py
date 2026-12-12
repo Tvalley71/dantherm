@@ -715,6 +715,8 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
 
         # Get the current state for the entity described by the description.
         state = await self.async_get_entity_state(description)
+        if state is None:
+            return None
 
         # Determine the appropriate icon for the entity based on its state and description.
         icon = None
