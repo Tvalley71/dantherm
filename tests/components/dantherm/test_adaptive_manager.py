@@ -332,7 +332,13 @@ class TestEventStackIntegration:
         ):
             await adaptive_manager.async_set_up_adaptive_manager()
             mock_cleanup.assert_called_once()
+            mock_set_operation.assert_not_awaited()
+            assert adaptive_manager._startup_restore_operation == "manual"
+
+            await adaptive_manager.async_restore_pending_startup_operation()
+
             mock_set_operation.assert_awaited_once_with("manual", "eco")
+            assert adaptive_manager._startup_restore_operation is None
 
 
 class TestAdaptivePendingBehavior:

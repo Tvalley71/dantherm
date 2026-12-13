@@ -11,6 +11,7 @@ from custom_components.dantherm.device import DanthermDevice
 from custom_components.dantherm.device_map import (
     ATTR_ACTIONS_PENDING,
     ATTR_CALENDAR,
+    CLIMATES,
     CONF_ENABLE_TIME_SYNCHRONIZATION,
     ComponentClass,
     DanthermEntityDescription,
@@ -41,6 +42,7 @@ def mock_hub():
     """Return mock hub."""
     hub = MagicMock()
     hub.async_get_data = AsyncMock(return_value={"test_data": "value"})
+    hub.async_restore_pending_startup_operation = AsyncMock()
     return hub
 
 
@@ -73,6 +75,52 @@ class TestDanthermCoordinator:
 
         coordinator._current_update_data = None
         assert coordinator.get_entity_state_from_data("test") == 1
+
+    async def test_entity_state_data_caches_missing_value(self) -> None:
+        """A missing value should only be read once during an update."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator._current_update_data = {}
+        coordinator.hub = MagicMock()
+        coordinator.hub.async_get_test = AsyncMock(return_value=None)
+        description = DanthermEntityDescription(
+            key="test",
+            data_getinternal="test",
+        )
+
+        assert await coordinator.async_get_entity_state(description) is None
+        assert await coordinator.async_get_entity_state(description) is None
+        coordinator.hub.async_get_test.assert_awaited_once()
+
+    async def test_linked_state_write_updates_shared_cache(
+        self,
+    ) -> None:
+        """A climate write should update its shared setpoint cache."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.data = {}
+        coordinator._current_update_data = {}
+        coordinator._entities = []
+        coordinator._pending_supported_keys = set()
+        coordinator._pending_actions = {}
+        coordinator._optimistic_linked_states = {}
+        completed = asyncio.get_running_loop().create_future()
+        completed.set_result(None)
+        coordinator.enqueue_frontend = MagicMock(return_value=completed)
+        description = CLIMATES[0]
+        entity = MagicMock(
+            key=description.key,
+            entity_description=description,
+            icon=None,
+            extra_state_attributes=None,
+        )
+
+        await coordinator.async_set_entity_state(entity, 0)
+
+        assert coordinator.data[description.key]["state"] == 0
+        assert coordinator.data[description.data_linked_state]["state"] == 0
+        assert (
+            coordinator._current_update_data[description.data_linked_state]["state"]
+            == 0
+        )
 
     async def test_calendar_data_allows_no_active_event(self) -> None:
         """A calendar with no active event remains available."""

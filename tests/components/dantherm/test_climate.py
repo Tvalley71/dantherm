@@ -2,7 +2,11 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from custom_components.dantherm.climate import DanthermClimate, async_setup_entry
+from custom_components.dantherm.climate import (
+    DanthermClimate,
+    DanthermClimateExtraStoredData,
+    async_setup_entry,
+)
 from custom_components.dantherm.const import DOMAIN
 from custom_components.dantherm.device import DanthermDevice
 from custom_components.dantherm.device_map import CLIMATES
@@ -64,11 +68,37 @@ async def test_climate_restores_target_temperature_in_native_unit(
             {"temperature": stored_temperature},
         )
     )
+    climate.async_get_last_extra_data = AsyncMock(return_value=None)
 
     with patch.object(DanthermEntity, "async_added_to_hass", AsyncMock()):
         await climate.async_added_to_hass()
 
     assert climate.target_temperature == expected_temperature
+
+
+async def test_climate_restores_native_target_after_unit_change(
+    hass: HomeAssistant,
+) -> None:
+    """A restored native target must not depend on the current display unit."""
+    climate, _ = create_climate()
+    climate.hass = hass
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    climate.async_get_last_state = AsyncMock(
+        return_value=State(
+            "climate.test",
+            HVACMode.HEAT,
+            {"temperature": 24},
+        )
+    )
+    climate.async_get_last_extra_data = AsyncMock(
+        return_value=DanthermClimateExtraStoredData(24)
+    )
+
+    with patch.object(DanthermEntity, "async_added_to_hass", AsyncMock()):
+        await climate.async_added_to_hass()
+
+    assert climate.target_temperature == 24
+    assert climate.extra_restore_state_data.as_dict() == {"target_temperature": 24}
 
 
 async def test_climate_setup_success() -> None:

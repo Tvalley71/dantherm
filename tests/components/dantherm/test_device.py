@@ -142,6 +142,8 @@ async def test_build_operation_selections_retries_unknown_fireplace(
         await device.async_build_operation_selections()
 
     assert device._fireplace_present is None
+    assert device._client is None
+    assert device._attr_available is False
 
 
 async def test_build_operation_selections_filters_device_features(
@@ -232,7 +234,8 @@ async def test_sensor_filtering_accepts_sustained_change(
 
     assert device._filter_sensor("carbon_dioxide", 1000) == 800
     assert device._filter_sensor("carbon_dioxide", 1000) == 1000
-    assert device._filter_sensor("carbon_dioxide", 1001) == 1000.5
+    assert device._filter_sensor("carbon_dioxide", 5000) == 1000
+    assert device._filter_sensor("carbon_dioxide", 1001) == 1001
 
 
 @pytest.mark.asyncio
