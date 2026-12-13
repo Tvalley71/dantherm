@@ -610,12 +610,14 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
 
         return device_id
 
-    def _get_entity_state_from_coordinator(
+    def _get_cached_entity_state(
         self, entity: str, default: Any = None
     ) -> Any:
-        """Get entity state from coordinator."""
+        """Get state resolved in the current poll or the last published snapshot."""
         if self.coordinator is None:
             return default
+        # During a poll, missing means not resolved yet. A resolved None is
+        # handled by the coordinator as an actual cached result.
         if (
             self.coordinator.current_update_active
             and not self.coordinator.has_entity_state_in_current_update(entity)
@@ -624,9 +626,9 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         return self.coordinator.get_entity_state_from_data(entity, default)
 
     async def async_get_entity_state(self, entity: str, default: Any = None) -> Any:
-        """Get entity state from coordinator."""
+        """Get cached entity state, resolving a Modbus read on a cache miss."""
 
-        state = self._get_entity_state_from_coordinator(entity, None)
+        state = self._get_cached_entity_state(entity, None)
         if state is None:
             state = await self.coordinator.async_get_entity_state_from_entity_id(entity)
         if state is not None:
@@ -1994,7 +1996,7 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             _LOGGER.debug("Humidity Level is not available")
             return None
 
-        previous = self._get_entity_state_from_coordinator(ATTR_HUMIDITY_LEVEL, None)
+        previous = self._get_cached_entity_state(ATTR_HUMIDITY_LEVEL, None)
 
         if previous == 0 and humidity > 32:
             level = 1
@@ -2062,7 +2064,7 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             _LOGGER.debug("Air Quality Level is not available")
             return None
 
-        previous = self._get_entity_state_from_coordinator(ATTR_AIR_QUALITY_LEVEL, None)
+        previous = self._get_cached_entity_state(ATTR_AIR_QUALITY_LEVEL, None)
 
         if previous == 0 and air_quality > 650:
             level = 1

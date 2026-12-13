@@ -413,10 +413,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 test_device = DanthermDevice(
                     hass, name, ip, port, 1, scan_interval, entry
                 )
+                candidate_coordinator = None
+                selected_device = False
 
                 try:
-                    coordinator = await test_device.async_init_and_connect()
-                    if coordinator is None:
+                    candidate_coordinator = await test_device.async_init_and_connect()
+                    if candidate_coordinator is None:
                         _LOGGER.warning(
                             "Failed to create coordinator for device at %s", ip
                         )
@@ -432,7 +434,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         new_data[CONF_HOST] = ip
                         hass.config_entries.async_update_entry(entry, data=new_data)
                         device = test_device
+                        coordinator = candidate_coordinator
                         found = True
+                        selected_device = True
 
                         # Send a notification about the rediscovery
                         if not options.get(CONF_DISABLE_NOTIFICATIONS, False):
@@ -445,10 +449,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 ip_address=ip,
                             )
                         break
-                    # If the serial numbers do not match, disconnect the test device
-                    await test_device.disconnect_and_close()
                 except Exception:  # noqa: BLE001
                     continue
+                finally:
+                    if not selected_device:
+                        cleanup_coordinator = (
+                            candidate_coordinator or test_device.coordinator
+                        )
+                        if cleanup_coordinator is not None:
+                            await cleanup_coordinator.async_shutdown()
+                        await test_device.disconnect_and_close()
             if not found:
                 raise ConfigEntryNotReady("Device not found on network") from ex
         else:
@@ -486,8 +496,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Initialize the device after Home Assistant has started."""
         hass.async_create_task(device.async_init_after_start())
 
-    # If Home Assistant is already running, we can run the routine immediately
-    if hass.state != CoreState.running:
+    # Initialize immediately after reload, otherwise wait for Home Assistant startup.
+    if hass.state == CoreState.running:
         await _init_after_start()
     else:
         # Listen for the Home Assistant started event to run the routine

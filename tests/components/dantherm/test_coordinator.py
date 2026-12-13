@@ -66,20 +66,21 @@ class TestDanthermCoordinator:
         """Entity state lookups must not fall back to the previous update."""
         coordinator = object.__new__(DanthermCoordinator)
         coordinator.data = {"test": {"state": 1}}
-        coordinator._current_update_data = {"test": {"state": 2}}
+        coordinator._current_resolved_data = {"test": {"state": 2}}
 
         assert coordinator.get_entity_state_from_data("test") == 2
 
-        coordinator._current_update_data = {}
+        coordinator._current_resolved_data = {}
         assert coordinator.get_entity_state_from_data("test") is None
 
-        coordinator._current_update_data = None
+        coordinator._current_resolved_data = None
         assert coordinator.get_entity_state_from_data("test") == 1
 
     async def test_entity_state_data_caches_missing_value(self) -> None:
         """A missing value should only be read once during an update."""
         coordinator = object.__new__(DanthermCoordinator)
         coordinator._current_update_data = {}
+        coordinator._current_resolved_data = {}
         coordinator.hub = MagicMock()
         coordinator.hub.async_get_test = AsyncMock(return_value=None)
         description = DanthermEntityDescription(
@@ -91,6 +92,24 @@ class TestDanthermCoordinator:
         assert await coordinator.async_get_entity_state(description) is None
         coordinator.hub.async_get_test.assert_awaited_once()
 
+    async def test_missing_value_cache_is_not_published(self) -> None:
+        """Resolved failures must not become successful entity update data."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator._current_update_data = {}
+        coordinator._current_resolved_data = {}
+        coordinator._pending_supported_keys = set()
+        coordinator.hub = MagicMock()
+        coordinator.hub.async_get_test = AsyncMock(return_value=None)
+        description = DanthermEntityDescription(
+            key="test", data_getinternal="test"
+        )
+        entity = MagicMock(entity_description=description, key=description.key)
+
+        await coordinator.async_update_entity(entity, coordinator._current_update_data)
+
+        assert coordinator._current_update_data == {}
+        assert coordinator._current_resolved_data == {"test": {"state": None}}
+
     async def test_linked_state_write_updates_shared_cache(
         self,
     ) -> None:
@@ -98,6 +117,7 @@ class TestDanthermCoordinator:
         coordinator = object.__new__(DanthermCoordinator)
         coordinator.data = {}
         coordinator._current_update_data = {}
+        coordinator._current_resolved_data = {}
         coordinator._entities = []
         coordinator._pending_supported_keys = set()
         coordinator._pending_actions = {}
@@ -118,9 +138,91 @@ class TestDanthermCoordinator:
         assert coordinator.data[description.key]["state"] == 0
         assert coordinator.data[description.data_linked_state]["state"] == 0
         assert (
-            coordinator._current_update_data[description.data_linked_state]["state"]
+            coordinator._current_resolved_data[description.data_linked_state]["state"]
             == 0
         )
+
+    async def test_failed_linked_state_write_invalidates_cache(self) -> None:
+        """A failed latest write should invalidate control and linked state."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.data = {"old": {"state": 1}}
+        coordinator._current_update_data = {"old": {"state": 1}}
+        coordinator._current_resolved_data = {"old": {"state": 1}}
+        coordinator._entities = []
+        coordinator._pending_supported_keys = set()
+        coordinator._pending_actions = {}
+        coordinator._optimistic_linked_states = {}
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(OSError("write failed"))
+        coordinator.enqueue_frontend = MagicMock(return_value=failed)
+        description = CLIMATES[0]
+        coordinator._pending_supported_keys.add(description.key)
+        linked_state = description.data_linked_state
+        coordinator.data[description.key] = {"state": {"target_temperature": 20}}
+        coordinator.data[linked_state] = {"state": 20}
+        coordinator._current_update_data[description.key] = {
+            "state": {"target_temperature": 20}
+        }
+        coordinator._current_update_data[linked_state] = {"state": 20}
+        coordinator._current_resolved_data[description.key] = {
+            "state": {"target_temperature": 20}
+        }
+        coordinator._current_resolved_data[linked_state] = {"state": 20}
+        entity = MagicMock(
+            key=description.key,
+            entity_description=description,
+            icon=None,
+            extra_state_attributes=None,
+        )
+
+        with pytest.raises(OSError, match="write failed"):
+            await coordinator.async_set_entity_state(entity, 0)
+
+        assert description.key not in coordinator.data
+        assert linked_state not in coordinator.data
+        assert linked_state not in coordinator._current_resolved_data
+        assert not coordinator._pending_actions
+
+    async def test_failed_older_write_preserves_newer_optimistic_state(self) -> None:
+        """An older failure must not overwrite a newer queued state."""
+        coordinator = object.__new__(DanthermCoordinator)
+        coordinator.data = {}
+        coordinator._current_update_data = {}
+        coordinator._current_resolved_data = {}
+        coordinator._entities = []
+        coordinator._pending_supported_keys = set()
+        coordinator._pending_actions = {}
+        coordinator._optimistic_linked_states = {}
+        loop = asyncio.get_running_loop()
+        first_write = loop.create_future()
+        second_write = loop.create_future()
+        coordinator.enqueue_frontend = MagicMock(
+            side_effect=[first_write, second_write]
+        )
+        description = CLIMATES[0]
+        entity = MagicMock(
+            key=description.key,
+            entity_description=description,
+            icon=None,
+            extra_state_attributes=None,
+        )
+
+        first_task = asyncio.create_task(
+            coordinator.async_set_entity_state(entity, 21)
+        )
+        await asyncio.sleep(0)
+        second_task = asyncio.create_task(
+            coordinator.async_set_entity_state(entity, 22)
+        )
+        await asyncio.sleep(0)
+        first_write.set_exception(OSError("first failed"))
+        with pytest.raises(OSError, match="first failed"):
+            await first_task
+        second_write.set_result(None)
+        await second_task
+
+        assert coordinator.data[description.key]["state"] == 22
+        assert coordinator.data[description.data_linked_state]["state"] == 22
 
     async def test_calendar_data_allows_no_active_event(self) -> None:
         """A calendar with no active event remains available."""
@@ -740,8 +842,8 @@ class TestPendingActionLifecycle:
         coordinator._update_cycle = 5
         coordinator._pending_min_read_delay = timedelta(milliseconds=500)
 
-        coordinator._mark_pending_requested(key)
-        coordinator._mark_pending_executed(key)
+        request_token = coordinator._mark_pending_requested(key)
+        coordinator._mark_pending_executed(key, request_token)
 
         executed_cycle = coordinator._pending_actions[key].executed_read_cycle
         assert executed_cycle == 5
