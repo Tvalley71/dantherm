@@ -62,6 +62,7 @@ class DanthermAdaptiveManager:
         self._hass = hass
         self._config_entry = config_entry
         self._calendar = None
+        self._startup_restore_operation: str | None = None
 
         # Timeout for the earliest operation change
         self._operation_change_timeout = MIN_DATETIME
@@ -190,9 +191,22 @@ class DanthermAdaptiveManager:
         if removed_count > 0:
             _LOGGER.info("Startup cleanup removed %d stale events", removed_count)
         if restore_operation is not None:
-            await self._set_adaptive_target_operation(
-                restore_operation, self.get_current_operation()
-            )
+            self._startup_restore_operation = restore_operation
+
+    async def async_restore_pending_startup_operation(self) -> None:
+        """Restore a persisted operation after the first successful poll."""
+        restore_operation = self._startup_restore_operation
+        if restore_operation is None:
+            return
+
+        current_operation = self.get_current_operation()
+        if current_operation is None:
+            return
+
+        await self._set_adaptive_target_operation(
+            restore_operation, current_operation
+        )
+        self._startup_restore_operation = None
 
     def _calculate_event_end_time(self, event: CalendarEvent) -> datetime:
         """Calculate the proper end time for a calendar event.
@@ -561,6 +575,10 @@ class DanthermAdaptiveManager:
             _LOGGER.debug(
                 "Skipping expired adaptive event processing while operation selection is pending"
             )
+            return
+
+        if self.get_current_operation() is None:
+            _LOGGER.debug("Deferring expired adaptive events until state is available")
             return
 
         while (event := self.expired_event()) is not None:

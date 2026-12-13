@@ -455,6 +455,7 @@ class DanthermEntityDescription(EntityDescription):
     data_getinternal: str | None = None
     data_default: Any | None = None
     data_allow_none: bool = False
+    data_linked_state: str | None = None
     data_class: DataClass = DataClass.UInt32
 
     icon_zero: str | None = None
@@ -631,6 +632,7 @@ CLIMATES: tuple[DanthermClimateEntityDescription, ...] = (
         key=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
         data_setinternal=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
         data_getinternal=ATTR_AFTER_HEATER_SUPPLY_CONTROL,
+        data_linked_state=ATTR_AFTER_HEATER_SUPPLY_SETPOINT,
         component_class=ComponentClass.HAC1,
         hac1_component_class=Hac1ComponentClass.AfterHeater,
     ),
@@ -638,6 +640,7 @@ CLIMATES: tuple[DanthermClimateEntityDescription, ...] = (
         key=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
         data_setinternal=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
         data_getinternal=ATTR_AFTER_HEATER_EXTRACT_CONTROL,
+        data_linked_state=ATTR_AFTER_HEATER_EXTRACT_SETPOINT,
         component_class=ComponentClass.HAC1,
         hac1_component_class=Hac1ComponentClass.AfterHeater,
     ),
@@ -645,6 +648,7 @@ CLIMATES: tuple[DanthermClimateEntityDescription, ...] = (
         key=ATTR_AFTER_HEATER_ROOM_CONTROL,
         data_setinternal=ATTR_AFTER_HEATER_ROOM_CONTROL,
         data_getinternal=ATTR_AFTER_HEATER_ROOM_CONTROL,
+        data_linked_state=ATTR_AFTER_HEATER_ROOM_SETPOINT,
         component_class=ComponentClass.HAC1 | ComponentClass.HRC2,
         hac1_component_class=Hac1ComponentClass.AfterHeater,
         entity_exclude_if=(

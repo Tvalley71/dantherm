@@ -616,6 +616,11 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         """Get entity state from coordinator."""
         if self.coordinator is None:
             return default
+        if (
+            self.coordinator.current_update_active
+            and not self.coordinator.has_entity_state_in_current_update(entity)
+        ):
+            return default
         return self.coordinator.get_entity_state_from_data(entity, default)
 
     async def async_get_entity_state(self, entity: str, default: Any = None) -> Any:
@@ -1461,6 +1466,10 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
         result = await self._read_holding_uint32(MODBUS_REGISTER_FIREPLACE_PRESENT)
         _LOGGER.debug("Fireplace preset = %s", result)
         if result is None:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+            self._attr_available = False
             raise ValueError("Could not read fireplace capability from device")
         self._fireplace_present = bool(result)
         return not self._fireplace_present
@@ -2217,7 +2226,7 @@ class DanthermDevice(DanthermModbus, DanthermAdaptiveManager):
             if sensor_data["outlier_count"] >= 2:
                 history.clear()
                 history.append(new_value)
-                sensor_data["initialized"] = False
+                sensor_data["initialized"] = True
                 sensor_data["outlier_candidate"] = None
                 sensor_data["outlier_count"] = 0
                 return new_value

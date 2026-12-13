@@ -1,6 +1,7 @@
 """Climate implementation."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 import logging
 from typing import Any
 
@@ -15,7 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PRECISION_TENTHS, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
@@ -26,6 +27,17 @@ from .entity import DanthermEntity
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TARGET_TEMPERATURE = 20.0
+
+
+@dataclass
+class DanthermClimateExtraStoredData(ExtraStoredData):
+    """Additional climate state stored independently of display units."""
+
+    target_temperature: float
+
+    def as_dict(self) -> dict[str, float]:
+        """Return serializable native climate state."""
+        return {"target_temperature": self.target_temperature}
 
 
 async def async_setup_entry(
@@ -100,20 +112,40 @@ class DanthermClimate(ClimateEntity, DanthermEntity, RestoreEntity):
         if (last_state := await self.async_get_last_state()) is None:
             return
 
-        target_temperature = last_state.attributes.get(ATTR_TEMPERATURE)
-        if not isinstance(target_temperature, int | float) or isinstance(
-            target_temperature, bool
-        ):
-            return
+        restored_temperature: float | None = None
+        if (
+            last_extra_data := await self.async_get_last_extra_data()
+        ) is not None and (
+            native_target_temperature := last_extra_data.as_dict().get(
+                "target_temperature"
+            )
+        ) is not None:
+            if isinstance(native_target_temperature, int | float) and not isinstance(
+                native_target_temperature, bool
+            ):
+                restored_temperature = float(native_target_temperature)
 
-        restored_temperature = TemperatureConverter.convert(
-            float(target_temperature),
-            self.hass.config.units.temperature_unit,
-            UnitOfTemperature.CELSIUS,
-        )
+        if restored_temperature is None:
+            target_temperature = last_state.attributes.get(ATTR_TEMPERATURE)
+            if not isinstance(target_temperature, int | float) or isinstance(
+                target_temperature, bool
+            ):
+                return
+
+            restored_temperature = TemperatureConverter.convert(
+                float(target_temperature),
+                self.hass.config.units.temperature_unit,
+                UnitOfTemperature.CELSIUS,
+            )
+
         if self.min_temp <= restored_temperature <= self.max_temp:
             self._last_target_temperature = restored_temperature
             self._attr_target_temperature = self._last_target_temperature
+
+    @property
+    def extra_restore_state_data(self) -> DanthermClimateExtraStoredData:
+        """Return target temperature in the entity's native Celsius unit."""
+        return DanthermClimateExtraStoredData(self._last_target_temperature)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set a new target temperature."""
