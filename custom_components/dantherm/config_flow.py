@@ -11,7 +11,6 @@ import time
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, CONF_SCAN_INTERVAL
@@ -124,8 +123,7 @@ def dantherm_modbus_entries(hass: HomeAssistant) -> set[str]:
 class DanthermConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Dantherm Modbus configflow."""
 
-    VERSION = 4  # Current version of the config flow
-    CONNECTION_CLASS = config_entries.CONN_CLASS_LOCAL_POLL
+    VERSION = 5  # Current version of the config flow
 
     def __init__(self) -> None:
         """Initialize the config flow."""

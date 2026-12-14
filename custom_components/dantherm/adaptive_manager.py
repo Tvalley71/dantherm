@@ -62,6 +62,7 @@ class DanthermAdaptiveManager:
         self._hass = hass
         self._config_entry = config_entry
         self._calendar = None
+        self._startup_restore_operation: str | None = None
 
         # Timeout for the earliest operation change
         self._operation_change_timeout = MIN_DATETIME
@@ -119,10 +120,10 @@ class DanthermAdaptiveManager:
         """Get device ID - implemented in DanthermDevice."""
         raise NotImplementedError("This method is implemented in DanthermDevice")
 
-    def get_entity_state_from_coordinator(
+    def _get_cached_entity_state(
         self, entity: str, default: Any = None
     ) -> Any:
-        """Get entity state from coordinator - implemented in DanthermDevice."""
+        """Get cached entity state - implemented in DanthermDevice."""
         raise NotImplementedError("This method is implemented in DanthermDevice")
 
     def get_current_operation(self) -> str | None:
@@ -186,9 +187,26 @@ class DanthermAdaptiveManager:
             self._calendar = entry_data.get(ATTR_CALENDAR)
 
         # Clean up stale events on startup
-        removed_count = self.cleanup_stale_events()
+        removed_count, restore_operation = self.cleanup_stale_events()
         if removed_count > 0:
             _LOGGER.info("Startup cleanup removed %d stale events", removed_count)
+        if restore_operation is not None:
+            self._startup_restore_operation = restore_operation
+
+    async def async_restore_pending_startup_operation(self) -> None:
+        """Restore a persisted operation after the first successful poll."""
+        restore_operation = self._startup_restore_operation
+        if restore_operation is None:
+            return
+
+        current_operation = self.get_current_operation()
+        if current_operation is None:
+            return
+
+        await self._set_adaptive_target_operation(
+            restore_operation, current_operation
+        )
+        self._startup_restore_operation = None
 
     def _calculate_event_end_time(self, event: CalendarEvent) -> datetime:
         """Calculate the proper end time for a calendar event.
@@ -373,7 +391,7 @@ class DanthermAdaptiveManager:
 
         mode_name = trigger_name.split("_", maxsplit=1)[0]
         # Check if mode is switch on
-        if not self.get_entity_state_from_coordinator(f"{mode_name}_mode", False):
+        if not self._get_cached_entity_state(f"{mode_name}_mode", False):
             return
 
         mode_data = self._adaptive_triggers[trigger_name]
@@ -391,7 +409,7 @@ class DanthermAdaptiveManager:
                 current_operation = self.get_current_operation()
 
                 # Get the trigger target operation from it's selection entity
-                target_operation = self.get_entity_state_from_coordinator(
+                target_operation = self._get_cached_entity_state(
                     f"{mode_name}_operation_selection", None
                 )
 
@@ -559,6 +577,10 @@ class DanthermAdaptiveManager:
             )
             return
 
+        if self.get_current_operation() is None:
+            _LOGGER.debug("Deferring expired adaptive events until state is available")
+            return
+
         while (event := self.expired_event()) is not None:
             # Check if operation mode change timeout has passed
             if ha_now() < self._operation_change_timeout:
@@ -576,17 +598,17 @@ class DanthermAdaptiveManager:
 
     async def _boost_mode_trigger_changed(self, event: Any) -> None:
         """Boost trigger state change callback."""
-        if self.get_entity_state_from_coordinator(ATTR_BOOST_MODE):
+        if self._get_cached_entity_state(ATTR_BOOST_MODE):
             await self._adaptive_trigger_changed(CONF_BOOST_MODE_TRIGGER, event)
 
     async def _eco_mode_trigger_changed(self, event: Any) -> None:
         """Eco trigger state change callback."""
-        if self.get_entity_state_from_coordinator(ATTR_ECO_MODE):
+        if self._get_cached_entity_state(ATTR_ECO_MODE):
             await self._adaptive_trigger_changed(CONF_ECO_MODE_TRIGGER, event)
 
     async def _home_mode_trigger_changed(self, event: Any) -> None:
         """Home trigger state change callback."""
-        if self.get_entity_state_from_coordinator(ATTR_HOME_MODE):
+        if self._get_cached_entity_state(ATTR_HOME_MODE):
             await self._adaptive_trigger_changed(CONF_HOME_MODE_TRIGGER, event)
 
     async def _set_adaptive_target_operation(
@@ -623,7 +645,7 @@ class DanthermAdaptiveManager:
 
     def _get_adaptive_trigger_timeout(self, mode_name: str) -> datetime:
         """Get adaptive trigger timeout."""
-        minutes = self.get_entity_state_from_coordinator(f"{mode_name}_mode_timeout", 5)
+        minutes = self._get_cached_entity_state(f"{mode_name}_mode_timeout", 5)
         return ha_now() + timedelta(minutes=minutes)
 
     def push_event(
@@ -686,18 +708,19 @@ class DanthermAdaptiveManager:
         _LOGGER.debug("Remove events: %s = %s", event, operation)
         return operation
 
-    def cleanup_stale_events(self) -> int:
+    def cleanup_stale_events(self) -> tuple[int, str | None]:
         """Clean up stale events from the event stack.
 
         This method removes events that have event_ids that no longer exist in the calendar.
 
         Returns:
-            Number of events removed
+            Number of events removed and the operation to restore, if the top event was removed.
         """
         if not self.events:
-            return 0
+            return 0, None
 
         removed_count = 0
+        restore_operation: str | None = None
 
         # Create a list of events to remove to avoid modifying deque during iteration
         events_to_remove = []
@@ -742,7 +765,10 @@ class DanthermAdaptiveManager:
 
         # Remove the stale events
         for event in events_to_remove:
-            self.events.remove_item(event)
+            was_top = self.events.top() is event
+            operation = self.events.remove_item(event)
+            if was_top:
+                restore_operation = operation
             removed_count += 1
 
         if removed_count > 0:
@@ -750,7 +776,7 @@ class DanthermAdaptiveManager:
                 "Cleanup removed %d stale events from event stack", removed_count
             )
 
-        return removed_count
+        return removed_count, restore_operation
 
 
 class AdaptiveEventStack(deque[dict[str, Any]]):
@@ -884,12 +910,17 @@ class AdaptiveEventStack(deque[dict[str, Any]]):
 
         Returns the operation of the removed event if it was the top event, otherwise None.
         """
-        result = None
-        if value in self:
-            if self.top() == value:
-                result = value.get("previous")
-            super().remove(value)
-        return result
+        try:
+            idx = self.index(value)
+        except ValueError:
+            return None
+
+        super().remove(value)
+        if idx == 0:
+            return value.get("previous")
+
+        self[idx - 1]["previous"] = value.get("previous")
+        return None
 
     def top(self) -> dict[str, Any] | None:
         """Return the top event of the stack."""

@@ -3,10 +3,11 @@
 import logging
 from typing import Any, Final
 
-from packaging import version
+import homeassistant.helpers.config_validation as cv
+import homeassistant.helpers.device_registry as dr
+import homeassistant.helpers.entity_registry as er
 import pymodbus
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_HOST,
@@ -19,16 +20,15 @@ from homeassistant.const import (
 )
 from homeassistant.core import CoreState, Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
-import homeassistant.helpers.config_validation as cv
-import homeassistant.helpers.device_registry as dr
-import homeassistant.helpers.entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
+from packaging import version
 
 from .const import DEFAULT_NAME, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .device import DanthermDevice
 from .device_map import (
     ATTR_CALENDAR,
+    ATTR_FIREPLACE_MODE,
     ATTR_SENSOR_FILTERING,
     CONF_BOOST_MODE_TRIGGER,
     CONF_DISABLE_NOTIFICATIONS,
@@ -73,6 +73,7 @@ PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CALENDAR,
+    Platform.CLIMATE,
     Platform.COVER,
     Platform.EVENT,
     Platform.FAN,
@@ -140,6 +141,33 @@ async def _remove_legacy_sensor_filtering_entity(
     )
     if entity_id:
         entity_registry.async_remove(entity_id)
+
+
+async def _remove_unsupported_fireplace_entity(
+    hass: HomeAssistant, entry: ConfigEntry, device: DanthermDevice
+) -> None:
+    """Remove a stale fireplace switch when the device does not support it."""
+    if not await device.async_get_fireplace_mode_exclude():
+        return
+
+    entity_registry = er.async_get(hass)
+    stale_entries = [
+        registry_entry
+        for registry_entry in entity_registry.entities.values()
+        if registry_entry.config_entry_id == entry.entry_id
+        and registry_entry.platform == DOMAIN
+        and registry_entry.domain == Platform.SWITCH
+        and (
+            registry_entry.translation_key == ATTR_FIREPLACE_MODE
+            or registry_entry.unique_id == f"{entry.entry_id}_{ATTR_FIREPLACE_MODE}"
+        )
+    ]
+    for registry_entry in stale_entries:
+        entity_registry.async_remove(registry_entry.entity_id)
+        _LOGGER.info(
+            "Removed stale fireplace entity %s for unsupported device",
+            registry_entry.entity_id,
+        )
 
 
 def get_expected_serial_for_entry(
@@ -385,10 +413,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 test_device = DanthermDevice(
                     hass, name, ip, port, 1, scan_interval, entry
                 )
+                candidate_coordinator = None
+                selected_device = False
 
                 try:
-                    coordinator = await test_device.async_init_and_connect()
-                    if coordinator is None:
+                    candidate_coordinator = await test_device.async_init_and_connect()
+                    if candidate_coordinator is None:
                         _LOGGER.warning(
                             "Failed to create coordinator for device at %s", ip
                         )
@@ -404,7 +434,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         new_data[CONF_HOST] = ip
                         hass.config_entries.async_update_entry(entry, data=new_data)
                         device = test_device
+                        coordinator = candidate_coordinator
                         found = True
+                        selected_device = True
 
                         # Send a notification about the rediscovery
                         if not options.get(CONF_DISABLE_NOTIFICATIONS, False):
@@ -417,10 +449,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 ip_address=ip,
                             )
                         break
-                    # If the serial numbers do not match, disconnect the test device
-                    await test_device.disconnect_and_close()
                 except Exception:  # noqa: BLE001
                     continue
+                finally:
+                    if not selected_device:
+                        cleanup_coordinator = (
+                            candidate_coordinator or test_device.coordinator
+                        )
+                        if cleanup_coordinator is not None:
+                            await cleanup_coordinator.async_shutdown()
+                        await test_device.disconnect_and_close()
             if not found:
                 raise ConfigEntryNotReady("Device not found on network") from ex
         else:
@@ -439,6 +477,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         CONF_ENABLE_SENSOR_FILTERING: options.get(CONF_ENABLE_SENSOR_FILTERING, False),
     }
 
+    # MIGRATION: Fireplace support is only known after connecting to the device.
+    await _remove_unsupported_fireplace_entity(hass, entry, device)
+
     # Forward setup to platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -455,8 +496,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Initialize the device after Home Assistant has started."""
         hass.async_create_task(device.async_init_after_start())
 
-    # If Home Assistant is already running, we can run the routine immediately
-    if hass.state != CoreState.running:
+    # Initialize immediately after reload, otherwise wait for Home Assistant startup.
+    if hass.state == CoreState.running:
         await _init_after_start()
     else:
         # Listen for the Home Assistant started event to run the routine
@@ -521,6 +562,14 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             from_version,
         )
 
+    # Version 4: Stale fireplace entities are removed after device capabilities load
+    if config_entry.version == 4:
+        hass.config_entries.async_update_entry(config_entry, version=5)
+        _LOGGER.info(
+            "Upgrading config entry from version %s to 5 (fireplace capability migration)",
+            from_version,
+        )
+
     return True
 
 
@@ -561,7 +610,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if domain_data.get(ATTR_CALENDAR) is not None:
             try:
                 owner_id = getattr(domain_data[ATTR_CALENDAR], "_config_entry_id", None)
-            except AttributeError, TypeError:
+            except (AttributeError, TypeError):  # fmt: skip
                 owner_id = None
             if owner_id == entry.entry_id:
                 domain_data.pop(ATTR_CALENDAR, None)

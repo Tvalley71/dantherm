@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import timedelta
-import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -23,6 +23,7 @@ from .device_map import (
     ATTR_CALENDAR,
     BINARY_SENSORS,
     BUTTONS,
+    CLIMATES,
     CONF_ENABLE_TIME_SYNCHRONIZATION,
     COVERS,
     FANS,
@@ -31,6 +32,7 @@ from .device_map import (
     SENSORS,
     SWITCHES,
     TIMETEXTS,
+    ComponentClass,
     DanthermEntityDescription,
     DanthermSwitchEntityDescription,
 )
@@ -41,8 +43,9 @@ _LOGGER = logging.getLogger(__name__)
 
 @dataclass
 class PendingActionState:
-    """Track pending write lifecycle for an entity."""
+    """Track a single pending write so older requests cannot clear newer ones."""
 
+    request_token: object
     requested_at: Any
     executed_at: Any | None = None
     executed_read_cycle: int | None = None
@@ -104,9 +107,17 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         self._pending_actions: dict[str, PendingActionState] = {}
         self._pending_supported_keys: set[str] = set()
         self._update_cycle = 0
+        # Temporary values shown while linked writes are queued or executing.
+        self._optimistic_linked_states: dict[str, tuple[object, Any]] = {}
         self._pending_min_read_delay = timedelta(
             milliseconds=ACTION_PENDING_MIN_READ_DELAY_MILLISECONDS
         )
+
+        # Values accepted for publication to Home Assistant in the current poll.
+        self._current_update_data: dict[str, Any] | None = None
+        # Every resolved dependency, including None, for reuse within the poll.
+        # Keep this separate from update data so failed reads are not published.
+        self._current_resolved_data: dict[str, Any] | None = None
 
         # Flat lookup of all statically-defined entity descriptions by key.
         # Used as a fallback write path when an entity is disabled (not instantiated).
@@ -115,6 +126,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             for tuple_ in (
                 BINARY_SENSORS,
                 BUTTONS,
+                CLIMATES,
                 COVERS,
                 FANS,
                 NUMBERS,
@@ -183,6 +195,54 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         """Return True when an entity key supports the pending attribute."""
         return entity_key in self._pending_supported_keys
 
+    def get_entity_state_from_data(self, entity_key: str, default: Any = None) -> Any:
+        """Get entity state from the current update or the last complete update."""
+        data = self._current_resolved_data
+        if data is None:
+            data = self.data
+        states = data.get(entity_key)
+        if isinstance(states, dict):
+            return states.get("state", default)
+        return default
+
+    def has_entity_state_in_current_update(self, entity_key: str) -> bool:
+        """Return whether the current update has resolved an entity state."""
+        return (
+            self._current_resolved_data is not None
+            and entity_key in self._current_resolved_data
+        )
+
+    def _cache_current_entity_state(self, entity_key: str, state: Any) -> None:
+        """Cache a resolved state for the current update."""
+        if self._current_resolved_data is not None:
+            self._current_resolved_data[entity_key] = {"state": state}
+
+    @property
+    def current_update_active(self) -> bool:
+        """Return whether an entity update cycle is in progress."""
+        return self._current_resolved_data is not None
+
+    def _set_optimistic_linked_state(self, entity_key: str, state: Any) -> object:
+        """Set an optimistic state and return the request's ownership token."""
+        token = object()
+        self._optimistic_linked_states[entity_key] = (token, state)
+        return token
+
+    def _clear_optimistic_linked_state(
+        self, entity_key: str, token: object
+    ) -> None:
+        """Clear an optimistic linked state if it has not been superseded."""
+        current = self._optimistic_linked_states.get(entity_key)
+        if current is not None and current[0] is token:
+            self._optimistic_linked_states.pop(entity_key)
+
+    def _is_optimistic_linked_state_current(
+        self, entity_key: str, token: object
+    ) -> bool:
+        """Return whether a cached optimistic state belongs to this request."""
+        current = self._optimistic_linked_states.get(entity_key)
+        return current is not None and current[0] is token
+
     def _inject_pending_attr(self, entity_key: str, attrs: Any) -> Any:
         """Add pending attribute to supported entities."""
         if not self.supports_pending(entity_key):
@@ -197,23 +257,28 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         result["pending"] = self.is_entity_pending(entity_key)
         return result
 
-    def _mark_pending_requested(self, entity_key: str) -> None:
-        """Mark an action as queued/requested for an entity."""
-        self._pending_actions[entity_key] = PendingActionState(requested_at=ha_now())
+    def _mark_pending_requested(self, entity_key: str) -> object:
+        """Mark an action pending and return its ownership token."""
+        request_token = object()
+        self._pending_actions[entity_key] = PendingActionState(
+            request_token=request_token, requested_at=ha_now()
+        )
+        return request_token
 
-    def _mark_pending_executed(self, entity_key: str) -> None:
+    def _mark_pending_executed(self, entity_key: str, request_token: object) -> None:
         """Mark that an action has been executed in the communicator."""
         pending_state = self._pending_actions.get(entity_key)
-        if pending_state is None:
-            pending_state = PendingActionState(requested_at=ha_now())
-            self._pending_actions[entity_key] = pending_state
+        if pending_state is None or pending_state.request_token is not request_token:
+            return
 
         pending_state.executed_at = ha_now()
         pending_state.executed_read_cycle = self._update_cycle
 
-    def _clear_pending(self, entity_key: str) -> None:
+    def _clear_pending(self, entity_key: str, request_token: object) -> None:
         """Clear pending state for a key."""
-        self._pending_actions.pop(entity_key, None)
+        pending_state = self._pending_actions.get(entity_key)
+        if pending_state is not None and pending_state.request_token is request_token:
+            self._pending_actions.pop(entity_key, None)
 
     def _process_pending_transitions(self) -> None:
         """Clear pending states after post-execute delay and a later read cycle."""
@@ -267,19 +332,6 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         if not self._entities:
             return {}
 
-        # Keep adaptive event stack current before building entity states.
-        # This avoids a one-cycle delay where expired events still appear in
-        # adaptive state sensors.
-        await self.hub.async_process_expired_events()
-        await self.hub.async_update_adaptive_triggers()
-
-        # Calendar updates may also trigger writes through adaptive handling.
-        # Run them outside _rw_lock to avoid lock inversion with the backend writer.
-        if any(
-            getattr(entity, "key", entity.entity_id) == ATTR_CALENDAR
-            for entity in self._entities
-        ):
-            await self.hub.async_get_calendar()
         data: dict[str, Any] = {}
 
         async with self._rw_lock:
@@ -322,10 +374,26 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             # Read bypass maximum temperature
             await self.hub.async_get_bypass_maximum_temperature()
 
+            # Read HAC1 active components if HAC1 is installed
+            if (
+                self.hub.installed_components & ComponentClass.HAC1
+                == ComponentClass.HAC1
+            ):
+                await self.hub.async_get_hac1_active_components()
+
             self._update_cycle += 1
             self._process_pending_transitions()
-            for entity in self._entities:
-                await self.async_update_entity(entity, data)
+            self._current_update_data = data
+            self._current_resolved_data = {
+                entity_key: {"state": state}
+                for entity_key, (_, state) in self._optimistic_linked_states.items()
+            }
+            try:
+                for entity in self._entities:
+                    await self.async_update_entity(entity, data)
+            finally:
+                self._current_update_data = None
+                self._current_resolved_data = None
 
             config_entry_id = self._config_entry.entry_id
             # If flagged, reload the integration after fetching new data
@@ -343,6 +411,20 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
 
             _LOGGER.debug("<<< UPDATE END - %s >>>", ha_now().strftime("%H:%M:%S.%f"))
 
+        pre_adaptive_data = dict(self.data or {})
+        # Adaptive handling may issue writes after the poll data was assembled.
+        # Merge those writes into the returned snapshot so they are not overwritten.
+        await self.hub.async_restore_pending_startup_operation()
+        await self.hub.async_process_expired_events()
+        await self.hub.async_update_adaptive_triggers()
+        if any(
+            getattr(entity, "key", entity.entity_id) == ATTR_CALENDAR
+            for entity in self._entities
+        ):
+            await self.hub.async_get_calendar()
+        for entity_key, entity_data in (self.data or {}).items():
+            if pre_adaptive_data.get(entity_key) != entity_data:
+                data[entity_key] = entity_data
         return data
 
     # ────────────── FRONTEND ─────────────────
@@ -494,6 +576,16 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             getattr(entity, "key", entity.entity_id) == key for entity in self._entities
         )
 
+    def get_entity_description(
+        self, entity_id: str
+    ) -> DanthermEntityDescription | None:
+        """Get the entity description by entity id."""
+
+        description = self._all_descriptions.get(entity_id)
+        if description is not None:
+            return description
+        return None
+
     async def async_update_entity(
         self, entity: Entity, data: dict[str, Any]
     ) -> dict[str, Any]:
@@ -520,6 +612,93 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             return
         self.data.update({description.key: {"state": last_state}})
         entity.async_write_ha_state()
+
+    async def async_get_entity_state_from_entity_id(
+        self, entity_id: str, default: Any = None
+    ) -> Any:
+        """Get the entity state from entity id."""
+
+        description = self.get_entity_description(entity_id)
+        if description is None:
+            return default
+        state = await self.async_get_entity_state(description)
+        if state is None:
+            return default
+        return state
+
+    @staticmethod
+    def is_state_excluded(description: DanthermEntityDescription, state: Any) -> bool:
+        """Check whether a state matches the description's exclusion conditions."""
+        if state is None:
+            return False
+        return (
+            (
+                description.data_exclude_if is not None
+                and state == description.data_exclude_if
+            )
+            or (
+                description.data_exclude_if_above is not None
+                and state >= description.data_exclude_if_above
+            )
+            or (
+                description.data_exclude_if_below is not None
+                and state <= description.data_exclude_if_below
+            )
+        )
+
+    async def async_get_entity_state(
+        self, description: DanthermEntityDescription, *, apply_exclusions: bool = True
+    ) -> Any:
+        """Get the entity state from the entity description."""
+
+        if not isinstance(description, DanthermEntityDescription):
+            return None
+
+        current_data = self._current_resolved_data
+        if current_data is not None and description.key in current_data:
+            state = current_data[description.key].get("state")
+        else:
+            state = None
+            if description.data_getavailable:
+                if not getattr(self.hub, f"get_{description.data_getavailable}", True):
+                    self._cache_current_entity_state(description.key, None)
+                    return None
+                if not getattr(
+                    self.hub, f"get_{description.data_getavailable}_available", True
+                ):
+                    self._cache_current_entity_state(description.key, None)
+                    return None
+
+            if description.data_getunknown and (
+                getattr(self.hub, f"get_{description.data_getunknown}", False)
+                or getattr(
+                    self.hub, f"get_{description.data_getunknown}_unknown", False
+                )
+            ):
+                state = None
+            elif description.data_getinternal:
+                if description.key == ATTR_CALENDAR:
+                    state = self.get_stored_entity_state(
+                        description.key, description.data_default
+                    )
+                elif hasattr(self.hub, f"async_get_{description.data_getinternal}"):
+                    state = await getattr(
+                        self.hub, f"async_get_{description.data_getinternal}"
+                    )()
+                else:
+                    state = getattr(self.hub, f"get_{description.data_getinternal}")
+            elif description.data_address:
+                state = await self.hub.read_holding_registers(description=description)
+            else:
+                state = self.get_stored_entity_state(
+                    description.key, description.data_default
+                )
+
+        if apply_exclusions and self.is_state_excluded(description, state):
+            state = None
+        if apply_exclusions:
+            self._cache_current_entity_state(description.key, state)
+        return state
 
     async def async_set_entity_state_from_entity_id(
         self, entity_id: str, state: Any
@@ -550,17 +729,52 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             )
 
             if self.supports_pending(entity_key):
-                self._mark_pending_requested(entity_key)
+                pending_token = self._mark_pending_requested(entity_key)
                 self._write_pending_aware_states(None, entity_key)
+            else:
+                pending_token = None
 
             fut = self.enqueue_frontend(
                 self._set_entity_state_by_description, description, entity_key, state
             )
-            result = await fut
+            optimistic_tokens = {
+                # A control entity and its linked register must move as one request.
+                key: self._set_optimistic_linked_state(key, state)
+                for key in (entity_key, description.data_linked_state)
+                if key is not None
+            }
+            try:
+                result = await fut
+            except Exception:
+                # Only invalidate data still owned by this request. A newer write may
+                # already have replaced the optimistic value.
+                if pending_token is not None:
+                    self._clear_pending(entity_key, pending_token)
+                    self._write_pending_aware_states(None, entity_key)
+                raise
+            finally:
+                for key, token in optimistic_tokens.items():
+                    self._clear_optimistic_linked_state(key, token)
 
-            if self.supports_pending(entity_key):
-                self._mark_pending_executed(entity_key)
+            if pending_token is not None:
+                self._mark_pending_executed(entity_key, pending_token)
                 self._write_pending_aware_states(None, entity_key)
+
+            self.data[entity_key] = {"state": state}
+            if description.data_linked_state is not None:
+                self.data[description.data_linked_state] = {"state": state}
+            if self._current_update_data is not None:
+                self._current_update_data[entity_key] = {"state": state}
+                if description.data_linked_state is not None:
+                    self._current_update_data[description.data_linked_state] = {
+                        "state": state
+                    }
+            if self._current_resolved_data is not None:
+                self._current_resolved_data[entity_key] = {"state": state}
+                if description.data_linked_state is not None:
+                    self._current_resolved_data[description.data_linked_state] = {
+                        "state": state
+                    }
 
             return result
 
@@ -583,13 +797,19 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
         )
 
         entity_key = getattr(entity, "key", entity.entity_id)
-
         # Mark action as pending immediately
         if self.supports_pending(entity_key):
-            self._mark_pending_requested(entity_key)
+            pending_token = self._mark_pending_requested(entity_key)
+        else:
+            pending_token = None
 
         # Enqueue frontend coroutine
         fut = self.enqueue_frontend(self._set_entity_state, entity, state)
+        optimistic_tokens = {
+            key: self._set_optimistic_linked_state(key, state)
+            for key in (description.key, description.data_linked_state)
+            if key is not None
+        }
 
         # Update the in-memory cache (inject pending attr immediately)
         current_attrs = getattr(entity, "extra_state_attributes", None)
@@ -603,6 +823,20 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
                 }
             }
         )
+        if description.data_linked_state is not None:
+            self.data[description.data_linked_state] = {"state": state}
+        if self._current_update_data is not None:
+            self._current_update_data[description.key] = {"state": state}
+            if description.data_linked_state is not None:
+                self._current_update_data[description.data_linked_state] = {
+                    "state": state
+                }
+        if self._current_resolved_data is not None:
+            self._current_resolved_data[description.key] = {"state": state}
+            if description.data_linked_state is not None:
+                self._current_resolved_data[description.data_linked_state] = {
+                    "state": state
+                }
 
         # Immediately notify the actions_pending binary sensor
         for ent in self._entities:
@@ -610,45 +844,41 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
                 ent.async_write_ha_state()
                 break
 
-        return await fut
+        try:
+            result = await fut
+        except Exception:
+            if pending_token is not None:
+                self._clear_pending(entity_key, pending_token)
+            for key, token in optimistic_tokens.items():
+                if not self._is_optimistic_linked_state_current(key, token):
+                    continue
+                self.data.pop(key, None)
+                if self._current_update_data is not None:
+                    self._current_update_data.pop(key, None)
+                if self._current_resolved_data is not None:
+                    self._current_resolved_data.pop(key, None)
+            self._write_pending_aware_states(entity, entity_key)
+            raise
+        else:
+            if pending_token is not None:
+                self._mark_pending_executed(entity_key, pending_token)
+            self._write_pending_aware_states(entity, entity_key)
+            return result
+        finally:
+            for key, token in optimistic_tokens.items():
+                self._clear_optimistic_linked_state(key, token)
 
     async def async_get_entity_data(
         self, description: DanthermEntityDescription
     ) -> Any:
         """Get entity data from description, state, icon and attributes."""
 
-        state = None
-        if description.data_getavailable:
-            if not getattr(self.hub, f"get_{description.data_getavailable}", True):
-                return None
-            if not getattr(
-                self.hub, f"get_{description.data_getavailable}_available", True
-            ):
-                return None
+        # Get the current state for the entity described by the description.
+        state = await self.async_get_entity_state(description)
+        if state is None and not description.data_allow_none:
+            return None
 
-        if description.data_getunknown and (
-            getattr(self.hub, f"get_{description.data_getunknown}", False)
-            or getattr(self.hub, f"get_{description.data_getunknown}_unknown", False)
-        ):
-            state = None
-        elif description.data_getinternal:
-            if description.key == ATTR_CALENDAR:
-                state = self.get_stored_entity_state(
-                    description.key, description.data_default
-                )
-            elif hasattr(self.hub, f"async_get_{description.data_getinternal}"):
-                state = await getattr(
-                    self.hub, f"async_get_{description.data_getinternal}"
-                )()
-            else:
-                state = getattr(self.hub, f"get_{description.data_getinternal}")
-        elif description.data_address:
-            state = await self.hub.read_holding_registers(description=description)
-        else:
-            state = self.get_stored_entity_state(
-                description.key, description.data_default
-            )
-
+        # Determine the appropriate icon for the entity based on its state and description.
         icon = None
         if hasattr(self.hub, f"get_{description.key}_icon"):
             icon = getattr(self.hub, f"get_{description.key}_icon")
@@ -658,6 +888,7 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             elif description.icon:
                 icon = description.icon
 
+        # Retrieve the attributes for the entity, either from the hub or by default.
         attrs = None
         if hasattr(self.hub, f"get_{description.key}_attrs"):
             attrs = getattr(self.hub, f"get_{description.key}_attrs")
@@ -665,6 +896,8 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             attrs = getattr(self.hub, f"async_get_{description.key}_attrs")
 
         attrs = self._inject_pending_attr(description.key, attrs)
+
+        # Return the collected entity data as a dictionary.
         return {"state": state, "icon": icon, "attrs": attrs}
 
     async def _set_entity_state(self, entity: Entity, state: Any) -> None:
@@ -693,10 +926,6 @@ class DanthermCoordinator(DataUpdateCoordinator, DanthermStore):
             await self.hub.write_holding_registers(description=description, value=state)
         else:
             await self.async_store_entity_state(entity_key, state)
-
-        if self.supports_pending(entity_key):
-            self._mark_pending_executed(entity_key)
-        self._write_pending_aware_states(entity, entity_key)
 
     async def _set_entity_state_by_description(
         self,
